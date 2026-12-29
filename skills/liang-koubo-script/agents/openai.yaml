@@ -1,0 +1,4 @@
+interface:
+  display_name: "liang-koubo-script（第 1 步 · 口播全文审阅）"
+  short_description: "保留原话和删除线，按需给出原话冷开场、回接和原位处理"
+  default_prompt: "请使用 $liang-koubo-script，只交可手改的全文逐字稿和删除线，检查原声与论证完整性，不开始粗剪。"

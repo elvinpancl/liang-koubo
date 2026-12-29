@@ -1,0 +1,267 @@
+"""Offline cut and mix checks on local synthetic clips. No editor or network."""
+import array
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+ROOT = Path(__file__).resolve().parents[1]
+CUT = ROOT/"skills/liang-koubo/scripts/review_cuts.py"
+MIX = ROOT/"skills/liang-koubo/scripts/check_mix.py"
+sys.path.insert(0,str(CUT.parent))
+import match_color as color
+from layers import probe
+
+
+class MatchColor(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="调色「测试」 ")
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.roi = [.35,.30,.3,.4]
+
+    def clip(self, name, ev=0, blue=1, bg=.02, full=False, sd=False, sat=1):
+        # 在 16 位线性光中施加已知偏差，再编码。暗部、肤色和亮背景的面积刻意不同。
+        path = self.d/(name+".mp4")
+        rgb = (.32,.225,.17)
+        y = color.luma(rgb)
+        shade = [y+(x-y)*sat for x in rgb]
+        gains = (blue**-.5,1,blue**.5)
+        k = y*2**ev/color.luma([x*g for x,g in zip(shade,gains)])
+        def camera(v):
+            return round((4.5*v if v < .018 else 1.099*v**.45-.099)*65535)
+        data = array.array("H")
+        for c in (1,2,0):
+            edge = camera(bg)
+            mid = camera(min(1,shade[c]*gains[c]*k))
+            data.extend(([edge]*32+[mid]*64+[edge]*32)*144)
+        code = 6 if sd else 1
+        meta = "smpte170m" if sd else "bt709"
+        vf = f"zscale=min=0:rin=1:pin=1:tin=1:m={code}:p={code}:t={code}:r={int(full)},format=yuv444p10le"
+        cmd = color.FF+["-f","rawvideo","-s","128x144","-r","10","-pix_fmt","gbrp16le","-i","-",
+                         "-vf",vf,"-color_range","pc" if full else "tv","-color_trc",meta,"-colorspace",meta,
+                         "-color_primaries",meta,"-c:v","libx264","-crf","0","-threads","1",path]
+        subprocess.run(cmd,input=data.tobytes()*10,check=True)
+        return path
+
+    def compare(self,a,b,name="三格.jpg"):
+        out = self.d/name
+        cmd = [sys.executable,color.__file__,a,b,"--mode","main","--ref","0","0.9","--clip","0.1","1","--ref-roi",
+               *map(str,self.roi),"--roi",*map(str,self.roi),"--out",out,"--json"]
+        return json.loads(subprocess.check_output(cmd)),out,cmd
+
+    def test_half_stop_blue_preview_and_filter_round_trip(self):
+        a,b = self.clip("主镜"),self.clip("换机",-.5,1.18,bg=.78)
+        before = [p.read_bytes() for p in (a,b)]
+        r,out,cmd = self.compare(a,b)
+        self.assertIn("暗半档，偏蓝",r["summary"])
+        self.assertAlmostEqual(r["ev"],-.5,delta=.025)
+        self.assertAlmostEqual(r["blue_red_pct"],18,delta=1.5)
+        # 同一个暖色块加蓝后，原始 (max-min)/Y 会下降约 25%。校正时不能再补两次。
+        self.assertAlmostEqual(r["saturation_pct"],-25.38,delta=3)
+        self.assertEqual(probe(out)[0]["width"],1620)
+        tmp = self.d/"只用测试副本.mp4"
+        subprocess.run(color.FF+["-i",b,"-vf",r["filter"],*r["color_args"],"-c:v","libx264","-crf","1",tmp],check=True)
+        stream=probe(tmp)[0]
+        self.assertEqual([stream[k] for k in ("pix_fmt","color_range","color_space","color_transfer","color_primaries")],
+                         ["yuv444p10le","tv","bt709","bt709","bt709"])
+        corrected,_,_ = self.compare(a,tmp,"复核.jpg")
+        self.assertAlmostEqual(corrected["ev"],0,delta=.04)
+        self.assertLess(abs(corrected["blue_red_pct"]),4)
+        self.assertLess(abs(corrected["saturation_pct"]),5)
+        self.assertEqual([p.read_bytes() for p in (a,b)],before)
+        old = out.read_bytes()
+        self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0)
+        self.assertEqual(out.read_bytes(),old)
+
+    def test_same_sdr_across_matrix_and_range(self):
+        a = self.clip("参照")
+        for i,b in enumerate([a,self.clip("全范围",full=True),self.clip("标清",sd=True)]):
+            with self.subTest(b=b.name):
+                r,_,_=self.compare(a,b,str(i)+".jpg")
+                self.assertIn("不用调",r["summary"])
+                self.assertEqual(r["filter"],"null")
+                self.assertAlmostEqual(r["ev"],0,delta=.025)
+
+    def test_cutaway_is_a_pair_without_a_verdict(self):
+        a,b=self.clip("主讲"),self.clip("窗边",-2,bg=.97)
+        out=self.d/"并排.jpg"
+        cmd=[sys.executable,color.__file__,a,b,"--mode","cutaway","--out",out]
+        data=json.loads(subprocess.check_output(cmd+["--json"]))
+        self.assertFalse({"summary","replace","filter","color_args","ev","blue_red_pct","saturation_pct"} & data.keys())
+        self.assertEqual(probe(out)[0]["width"],1080)
+        cmd[-1]=self.d/"原样.jpg"
+        line=subprocess.check_output(cmd,text=True).replace(str(cmd[-1]),"")
+        self.assertNotRegex(line,r"调色|建议|换素材|偏蓝|不用调|-vf|档")
+
+    def test_camera_tolerances(self):
+        for ev,br,sat,ok in [(.42,.085,.125,True),(-.42,-.085,-.125,True),
+                              (.421,0,0,False),(0,-.086,0,False),(0,0,.126,False)]:
+            with self.subTest(ev=ev,br=br,sat=sat):
+                self.assertEqual(color.close_enough(ev,br,sat),ok)
+        a=self.clip("主讲")
+        r,_,_=self.compare(a,self.clip("相邻段",-.41))
+        self.assertEqual(r["filter"],"null")
+        self.assertIn("不用调",r["summary"])
+
+    def test_saturation_cap_and_no_forcing(self):
+        a = self.clip("正常")
+        r,_,_ = self.compare(a,self.clip("暗场",-2))
+        self.assertFalse(r["replace"])
+        self.assertIn("差得多，建议在剪映里手调",r["summary"])
+        self.assertEqual(r["filter"],"null")
+        r,_,_ = self.compare(a,self.clip("弱光",-.7),"限幅.jpg")
+        self.assertTrue(all(abs(float(pair.split("=")[1]))<2
+                            for pair in r["filter"].split("colorchannelmixer=")[1].split(",")[0].split(":")))
+        r,_,_ = self.compare(a,self.clip("淡",sat=.84),"降低饱和度.jpg")
+        self.assertAlmostEqual(r["saturation_pct"],-16,delta=3)
+        # 不把测试片的 4:4:4 色度和 10 位深降到 4:2:0、8 位。
+        self.assertTrue(r["filter"].endswith("format=yuv444p10le"))
+
+    def test_prioritize_dominant_face_or_explicit_roi(self):
+        faces = [{"faces":[[.02,.03,.06,.08],[.25,.2,.5,.6]]}]*3
+        a,b = self.clip("深墙"),self.clip("亮墙",bg=.84)
+        with patch.object(color,"vision",return_value=faces) as mocked:
+            ref = color.measure(a,None,None)
+            self.assertEqual(ref["region"],"主脸内侧")
+            target = color.measure(b,None,self.roi)
+            self.assertEqual(color.suggest(ref,target)["filter"],"null")
+            self.assertEqual(mocked.call_count,1)
+        with patch.object(color,"vision",return_value=[{"error":"不可用"}]*3):
+            self.assertIn("手选",color.measure(a,None,None)["region"])
+        for span,roi in [([.2,3],None),(None,[.99,.9,.5,.1])]:
+            with self.assertRaises(ValueError):
+                color.measure(a,span,roi)
+
+    def test_unsupported_curves_never_silently_assumed(self):
+        for trc,tags in [("smpte2084",{}),("arib-std-b67",{}),("log_sqrt",{}),("bt709",{"gamma":"Apple Log"}),
+                         ("bt709",{"profile":"S-Log3"}),("bt709",{"capture":"LogC4"})]:
+            with self.subTest(trc=trc,tags=tags),self.assertRaisesRegex(ValueError,"HDR 或 Log"):
+                color.profile(dict(pix_fmt="yuv420p",color_transfer=trc),tags)
+        with self.assertRaisesRegex(ValueError,"高位深"):
+            color.profile({"pix_fmt":"yuv420p10le"},{})
+        self.assertIn("标记不全",color.profile({"pix_fmt":"yuv420p"},{})[1])
+
+
+class Checks(unittest.TestCase):
+    def setUp(self):
+        work = ROOT/"制作过程/临时/av"
+        work.mkdir(parents=True, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=work)
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+
+    def data(self, name, obj):
+        p = self.folder/name
+        p.write_text(json.dumps(obj), encoding="utf8")
+        return p
+
+    def cli(self, script, *args, fails=""):
+        result = subprocess.run([sys.executable, "-B", script, *args], text=True, capture_output=True)
+        if fails:
+            self.assertNotEqual(result.returncode, 0)
+            if script == MIX:
+                self.assertEqual(result.returncode, 2)
+            self.assertIn(fails, result.stderr)
+            return
+        data = json.loads(result.stdout)
+        self.assertEqual(result.returncode, int(script == MIX and bool(data["issues"])), result.stderr)
+        return data
+
+    def movie(self, name, color):
+        path = self.folder/name
+        subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-nostdin",
+                        "-f", "lavfi", "-i", "color=red:s=80x144:r=25:d=1",
+                        "-f", "lavfi", "-i", f"color={color}:s=80x144:r=25:d=1",
+                        "-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000:duration=2",
+                        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0,drawbox=w=iw:h=ih:color=white:t=fill:enable='eq(n,12)'[v]",
+                        "-map", "[v]", "-map", "2:a:0", "-c:v", "libx264", "-c:a", "aac", path], check=True)
+        return path
+
+    def test_join_and_take(self):
+        video = self.movie("音画 & 切点.mp4", "blue")
+        ref = self.movie("对照.mp4", "green")
+        # One removed pause and a source change. All times on the declared grid.
+        clips = [dict(src="试说.mp4", frame=0, start=0, end=1200, audio_start=0, audio_end=1200,
+                      pause_cuts=[[280, 480]]),
+                 dict(src="补录.mp4", frame=25, start=1500, end=2500, audio_start=1510, audio_end=2510)]
+        timeline = self.data("cuts.json", dict(fps=25, speed=1, pause_unit="source_ms",
+                                               items=[dict(clips=clips, frames=50)]))
+        words = self.data("词戳.json", [dict(text="不<可>", start=950, end=1100)])
+        page = self.folder/"review.html"
+        args = [video, "--post", timeline, "--item", "1", "--words", words, "--compare", ref,
+                "--html", page, "--take", ref, "25", "980", words]
+        report = self.cli(CUT, *args)
+        self.assertEqual([r["frame"] for r in report["points"]], [7, 25])
+        self.assertEqual(report["takes"][0]["points"][0]["frame"], 24)
+        self.assertNotEqual(report["points"][1]["levels"][-1], report["points"][1]["reference"])
+        for tag in ("曝光", "白平衡", "接点画面跳变", "闪变", "词内", "同帧差异"):
+            self.assertTrue(any(tag in r["issue"] for r in report["issues"]), tag)
+        html = page.read_text(encoding="utf8")
+        for tag in ("data:image/png;base64", "<svg", "<audio", "不&lt;可&gt;", "补录.mp4", "#t="):
+            self.assertIn(tag, html)
+        self.cli(CUT, *args, fails="File exists")
+        self.cli(CUT, video, "--fps", "30", "--at", "400", fails="帧率")
+        self.cli(CUT, video, "--fps", "25", "--at", "2100", fails="越界")
+        self.cli(CUT, video, "--fps", "25", "--at", "0", "--roi", "0", "0", "2", "1", fails="画面内")
+        for start, end in [(199, 300), (200.5, 300), (200, 300.5)]:
+            self.data("词戳.json", [dict(text="不", start=100, end=200), dict(text="可", start=start, end=end)])
+            self.cli(CUT, video, "--fps", "25", "--at", "200", "--words", words, fails="不重叠的整数毫秒")
+
+    def audio(self, name, fx_gain, with_voice=True, extra=False, clip=False, n=48000):
+        path = self.folder/name
+        samples = array.array("h")
+        for i in range(n):
+            v = int(6000*math.sin(2*math.pi*300*i/48000)) if with_voice else 0
+            fx = int(2000*math.sin(2*math.pi*700*i/48000)) if 9600 <= i < 19200 or extra and i >= 38400 else 0
+            value = 32767 if clip and i == 100 else v + fx_gain*fx
+            samples.extend([value, -value])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        with wave.open(str(path), "wb") as w:
+            w.setparams((2, 2, 48000, n, "NONE", "NONE"))
+            w.writeframes(samples.tobytes())
+        return path
+
+    def test_mix(self):
+        dry = self.audio("干声.wav", 0)
+        fx = self.audio("收藏参考.wav", 1, False)
+        event = dict(id="a", a=5, b=10, action=5, label="提示")
+        manifest = self.data("events.json", dict(fps=25, frames=25, events=[event]))
+        args = ["--events", manifest, "--voice", dry, "--effects", fx]
+        mix = self.audio("正常.wav", 1)
+        result = self.cli(MIX, mix, *args)
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(result["events"][0]["gain"], 1)
+        self.assertEqual(result["events"][0]["onset_ms"], 200)
+        self.assertEqual(result["events"][0]["observed_onset_ms"], 200)
+        self.assertTrue(any("独立" in s for s in self.cli(MIX, mix, "--events", manifest)["unchecked"]))
+        silent = self.audio("静音.wav", 0, False)
+        muted = self.cli(MIX, silent, "--events", manifest, "--effects", fx)
+        self.assertTrue(any("混音静音" in r["issue"] for r in muted["issues"]))
+        for tag, path in [("漏混", self.audio("漏.wav", 0)), ("重复", self.audio("双.wav", 2)),
+                          ("抢字", self.audio("抢字.wav", 4)),
+                          ("多响", self.audio("多.wav", 1, extra=True)),
+                          ("削波", self.audio("削.wav", 1, clip=True))]:
+            self.assertTrue(any(tag in r["issue"] for r in self.cli(MIX, path, *args)["issues"]), tag)
+        mismatch = self.audio("不齐.wav", 1, n=42000)
+        self.cli(MIX, mismatch, *args, fails="长度不一致")
+        self.data("events.json", dict(fps=25, events=[event, event]))
+        self.cli(MIX, mix, *args, fails="重复")
+        self.data("events.json", dict(fps=25, events=[dict(event, b=26)]))
+        self.cli(MIX, mix, *args, fails="越出")
+        # The audio tail extends a frame beyond the declared picture duration.
+        self.data("events.json", dict(fps=25, frames=24, events=[dict(event, action=24)]))
+        self.cli(MIX, mix, *args, fails="动作帧无效")
+        self.data("events.json", dict(fps=25, events=[dict(event, action=1)]))
+        self.assertTrue(any("动作" in r["issue"] for r in self.cli(MIX, mix, *args)["issues"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

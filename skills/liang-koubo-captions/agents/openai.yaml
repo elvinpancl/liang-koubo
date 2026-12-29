@@ -1,0 +1,4 @@
+interface:
+  display_name: "liang-koubo-captions（第 3 步 · 剪映口播字幕）"
+  short_description: "按实际起音分时断句，检查单行、词组、缺字和剪映可编辑轨"
+  default_prompt: "请使用 $liang-koubo-captions，只处理本次口播字幕，逐条检查实际显示与起音，交付后停止。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "liang-koubo-cut（第 2 步 · 口播无字粗剪）"
+  short_description: "核对已审原话，检测气口候选，按分句速度剪后复听"
+  default_prompt: "请使用 $liang-koubo-cut，只按最新审定稿制作无字粗剪，交视频和时间线后停止，不做字幕。"

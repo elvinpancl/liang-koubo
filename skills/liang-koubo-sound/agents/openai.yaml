@@ -1,0 +1,4 @@
+interface:
+  display_name: "liang-koubo-sound（第 5 步 · 口播收藏音效）"
+  short_description: "只用剪映本人收藏，在独立轨上安排层级和响度，交付逐点对听"
+  default_prompt: "请使用 $liang-koubo-sound，只处理剪映收藏音效并交试听，锁定其他轨道，不开始解释画面或导出。"
