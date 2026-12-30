@@ -303,7 +303,7 @@ def candidate(clip, shot, note, part, terms, role):
                 crop=clip['crop'], issues=list(dict.fromkeys(issues)))
 
 
-def preview(path, hits, message='未匹配到镜头'):
+def preview(path, hits, message='未匹配到镜头', aspect='9:16'):
     need(path.suffix == '.html' and not path.is_symlink(), '预览请另存为独立 HTML')
     marker = '<!doctype html><!-- koubo-footage -->'
     if path.exists():
@@ -323,12 +323,15 @@ def preview(path, hits, message='未匹配到镜头'):
         '<title>镜头候选</title><style>body{max-width:760px;margin:2em auto;padding:1em;'
         'font:17px/1.6 sans-serif;overflow-wrap:anywhere}video{width:100%;max-height:65vh;background:#222}'
         'strong{color:#973500}section{padding-bottom:1.4em;border-bottom:1px solid #ccc}</style>'
-        '<h1>镜头候选</h1>原片静音预览。对照起止时间复看，标签与居中竖裁提示不代表授权和成片验收。'
+        f'<h1>镜头候选</h1>原片静音预览。对照起止时间复看，标签与 {escape(aspect)} 居中裁切提示不代表授权和成片验收。'
         + (''.join(cards) or f'<p>{escape(message)}</p>'), encoding='utf-8')
 
 
 def search(args):
     data = load(args.index)
+    # 索引保留旧版 crop 供旧工具读取。复用同一批切镜、识字和脸框，按本次画幅重算裁框。
+    aspect = getattr(args, 'aspect', '9:16')
+    tw, th = map(int, aspect.split(':'))
     need(args.limit >= 1, '候选数须为正')
     need(data['method'] == method(data['method'].endswith(':off')), '索引工具已变，请重新索引')
     notes = Path(data['notes']) if data['notes'] else None
@@ -337,6 +340,12 @@ def search(args):
     terms = list(dict.fromkeys(' '.join(args.query).casefold().split()))
     hits, labels = [], Counter()
     for clip in data['clips']:
+        if 'size' in clip:
+            w, h = clip['size']
+            cw, ch = min(1, h*tw/(w*th)), min(1, w*th/(h*tw))
+            clip['crop'] = [(1-cw)/2, (1-ch)/2, cw, ch]
+        else:
+            need(aspect == '9:16', '旧索引缺原素材尺寸，请先用 index --refresh 更新')
         path = Path(clip['path'])
         need(path.is_absolute() and path.suffix.lower() in VEXT and path.is_file() and
              (clip.get('stat') == source_stat(path) or digest(path) == clip['sha256']),
@@ -351,7 +360,7 @@ def search(args):
                 labels.update(sample.get('labels', []))
             for part in note.get('shots', [{}]):
                 hit = candidate(clip, shot, note, part, terms, args.role)
-                if hit: hits.append(hit)
+                if hit: hits.append(dict(hit, aspect=aspect))
     hits.sort(key=lambda h: (not h['folder_match'], -h['score'], len(h['issues']), h['path'], h['start']))
     hits = hits[:args.limit]
     message = ''
@@ -361,7 +370,7 @@ def search(args):
         if args.role:
             message += f'。仍须核实「{args.role}」用途和授权'
         print(message, file=sys.stderr)  # 标准输出继续返回 JSON 数组。
-    if args.preview: preview(args.preview, hits, message)
+    if args.preview: preview(args.preview, hits, message, aspect)
     return hits
 
 
@@ -379,6 +388,7 @@ def main():
     q.add_argument('query', nargs='*')
     q.add_argument('--role', choices=['演示','举证'])
     q.add_argument('--limit', type=int, default=10)
+    q.add_argument('--aspect', choices=['9:16','16:9','4:3'], default='9:16', help='目标成片画幅，按比例居中裁切检查脸和主体')
     q.add_argument('--preview', type=Path)
     f = sub.add_parser('faces', help='扫描动态人脸和裁切、遮挡风险')
     face_options(f)

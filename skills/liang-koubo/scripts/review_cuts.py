@@ -13,6 +13,7 @@ import zlib
 
 sys.dont_write_bytecode = True
 from layers import FF, need, probe, read
+from check_timeline import main_points
 import pauses
 
 
@@ -112,7 +113,7 @@ def panel(point, peaks, words, movie, images, compare):
     ms, i = point["at_ms"], point["frame"]
     a, b = max(0, round(ms/10)-65), min(len(peaks), round(ms/10)+65)
     t = (ms/10-a)/(b-a)*100
-    out = [f'<section><h2>{escape(movie.name)}　{ms/1000:.3f} 秒 · 第 {i} 帧 · {point["kind"]}</h2>',
+    out = [f'<section><h2>{escape(movie.name)}　{ms/1000:.3f} 秒 · 第 {i} 帧 · {escape(point.get("label") or point["kind"])}</h2>',
            f'<p>{escape(point.get("source_ms", ""))}　{escape("，".join(point["flags"]))}</p>']
     for path, strips in [(movie, images), compare] if compare else [(movie, images)]:
         url = escape(path.resolve().as_uri()) + f"#t={a/100:.2f},{b/100:.2f}"
@@ -160,6 +161,11 @@ def inspect(path, fps, explicit, words_file, html, *, data=None, item=None, comp
         p["frame"] = round(t*fps/1000) if p["kind"] != "手选" else int(t*fps/1000)
         if any(w["start"] < t < w["end"] for w in words):
             p["flags"].append("切点落在识别词内，回听确认")
+    if data and "main_points" in data["items"][item-1]:
+        # 复看某个重音或表情可以落在词内，不当作剪点，不从毫秒反算帧号。
+        for p in main_points(data["items"][item-1]):
+            points.append(dict(p, at_ms=round(float(p["frame"]*1000/fps), 3), kind="主轨复看", flags=[]))
+        points.sort(key=lambda point: point["frame"])
     if not points and html:
         # A continuous take has no joins, but it can still be inspected.
         points.append(dict(at_ms=0, kind="片头", flags=[], frame=0))
@@ -189,7 +195,7 @@ def inspect(path, fps, explicit, words_file, html, *, data=None, item=None, comp
             issues.append(dict(frame=n, at_ms=p["at_ms"], issue="，".join(p["flags"])))
         if html:
             panels.append(panel(p, peaks, words, path, images, comparison))
-    unchecked = ["口型表情、实际听感与肤色需对照原片判断"]
+    unchecked = ["对照原片和当前工程复看美颜、调色、口型与表情，连听气口和情绪节奏"]
     if not words_file:
         unchecked.append("未提供词戳")
     return dict(movie=str(path), fps=str(fps), frames=len(frames), roi=roi, points=points,

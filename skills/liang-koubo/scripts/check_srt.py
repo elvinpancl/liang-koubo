@@ -16,7 +16,7 @@ def millis(stamp):
     return (((h*60)+m)*60+s)*1000+ms
 
 def check(source, label, phrases=(), phrase_counts=(), *, project=None, item=None, words=None,
-          video=None, ocr=None, zone=(.60,.90), exceptions=None, slack=100,
+          video=None, ocr=None, zone=None, exceptions=None, slack=100,
           dry_words=None, listen=False, terms=(), unchecked=None, visual=None):
     cues = []
     durations, errors, runs, texts = [], [], [], []
@@ -74,6 +74,17 @@ def check(source, label, phrases=(), phrase_counts=(), *, project=None, item=Non
         unchecked.append(f"{label} 请先处理字幕格式或词组疑点，本次未做后续联查")
     if linked and not errors:
         from sync_checks import audit
+        if zone is None:
+            import canvas
+            ratio = None
+            if project and item:
+                data = json.loads((project/"制作过程/当前剪辑时间线.json").read_bytes())
+                if not 1 <= item <= len(data["items"]):
+                    raise ValueError("时间线条目越界")
+                ratio = canvas.item_aspect(data["items"][item-1])
+            if video and not ratio and video.is_file():
+                ratio = canvas.aspect_of(canvas.source_size(video))
+            zone = canvas.ZONES.get(ratio, (.60,.90))
         errors.extend(audit(cues, project, item, words=words, video=video, ocr=ocr,
                             zone=zone, exceptions=exceptions, slack=slack, dry_words=dry_words,
                             listen=listen, terms=(*terms,*phrases), unchecked=unchecked, visual=visual))
@@ -112,7 +123,7 @@ def main():
     parser.add_argument("--json", action="store_true", help="输出供成片联查使用的结构化结果")
     parser.add_argument("--slack", type=int, default=100, help="起音偏差复听阈值，单位毫秒")
     parser.add_argument("--exceptions", type=Path, help="已有依据的逐条口语换写记录")
-    parser.add_argument("--zone", nargs=2, type=float, default=(.60,.90), help="自动定位不可靠时的字幕带上下边界")
+    parser.add_argument("--zone", nargs=2, type=float, help="自动定位不可靠时的字幕带上下边界，默认按本条画幅")
     frames = parser.add_mutually_exclusive_group()
     frames.add_argument("--video", type=Path, help="原生导出成片，先查中间帧，有疑点再补帧")
     frames.add_argument("--ocr", type=Path, help="同一成片的已识别样本")

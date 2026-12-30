@@ -47,15 +47,27 @@ struct Visibility {
 };
 // 以可见字形框测量，去掉屏幕倾斜造成的虚高，取透视近远两端中较低者。
 void measure(){
- int phone=360/views;
+ // 横屏全屏看时短边是高度。双视图分别占总预览宽度的一半。
+ int phone=lroundf(360.f*W/std::min(W*views,H));
  Visibility view(phone,lroundf(float(phone)*H/W),lift);
  Lens cam(W,H,lift);
  float bottom=0;
+ // 只量实物三角形，含底座，不含地板和投影。并排镜头还要检查各自的分界线。
+ static float left,top,right,edge;
+ if(!state){left=top=edge=1.e6f;right=-1.e6f;}
  // 进场的长边和近景可能横跨整个画幅。只查顶点会漏掉边与左右边界的交点。
  for(size_t i=0;i<verts.size();i+=3){
   if(verts[i].mat==GROUND||verts[i].mat==GROUND2)continue;
   V p[3]={cam.project(verts[i]),cam.project(verts[i+1]),cam.project(verts[i+2])};
-  if(std::min({p[0].z,p[1].z,p[2].z})<=0)continue;
+  if(std::min({p[0].z,p[1].z,p[2].z})<=0){edge=-1;continue;}
+  for(auto a:p){
+   float x=a.x/W;
+   left=fminf(left,(state+x)/views);
+   right=fmaxf(right,(state+x)/views);
+   edge=fminf(edge,fminf(x,1-x));
+   if(a.y>H)edge=fminf(edge,1-a.y/H);
+   top=fminf(top,a.y/H);
+  }
   if(std::min({p[0].y,p[1].y,p[2].y})>=H)continue;
   for(int j=0;j<3;j++){
    V a=p[j],b=p[(j+1)%3];
@@ -91,7 +103,11 @@ void measure(){
   if(!show&&g.required)missed=true;
   if(show&&!g.measureOnly){if(i!=written)std::copy_n(&marks[i],6,&marks[written]);written+=6;}
  }
- if(state==views-1)fprintf(metricsFile,"%d\t%.6f\t%d%s\n",tick,lowest,lowest>bandTop,row.c_str());
+ if(state==views-1){
+  fprintf(metricsFile,"%d\t%.6f\t%d",tick,lowest,lowest>bandTop);
+  fprintf(metricsFile,"\tbox:%.6f,%.6f,%.6f,%.6f",left,top,right,edge);
+  fprintf(metricsFile,"%s\n",row.c_str());
+ }
  marks.resize(written);
  if(!classic&&band)missed=true;
 }

@@ -1,4 +1,0 @@
-interface:
-  display_name: "liang-koubo-cover（第 8 步 · 稿定口播封面）"
-  short_description: "标题未定只交候选，选定后用稿定制作封面，整组文字框水平垂直居中"
-  default_prompt: "请使用 $liang-koubo-cover，未选标题先只给分行候选，已选定才制作稿定封面，不发布。"

@@ -214,13 +214,34 @@ class Checks(unittest.TestCase):
             self.data("词戳.json", [dict(text="不", start=100, end=200), dict(text="可", start=start, end=end)])
             self.cli(CUT, video, "--fps", "25", "--at", "200", "--words", words, fails="不重叠的整数毫秒")
 
-    def audio(self, name, fx_gain, with_voice=True, extra=False, clip=False, n=48000):
+    def test_main_points_stay_on_review_frames_without_becoming_cuts(self):
+        movie = self.movie("主讲.mp4", "blue")
+        points = [dict(frame=49, label="美颜 · 转头看脸缘"), dict(frame=0, label="调色 · 同场肤色"),
+                  dict(frame=26, label="反问 <留停顿>")]
+        item = dict(frames=50, clips=[dict(frame=0, audio_start=0, audio_end=2000)], main_points=points)
+        timeline = self.data("主轨.json", dict(fps=25, speed=1, items=[item]))
+        words = self.data("原话.json", [dict(text="吗", start=1000, end=1080)])
+        page = self.folder/"联看.html"
+        result = self.cli(CUT, movie, "--post", timeline, "--item", "1", "--words", words, "--html", page)
+        self.assertEqual([(p["frame"],p["label"]) for p in result["points"]],
+                         [(0,points[1]["label"]),(26,points[2]["label"]),(49,points[0]["label"])])
+        self.assertTrue(all(not p["flags"] for p in result["points"]))
+        self.assertIn("反问 &lt;留停顿&gt;",page.read_text())
+        for n in (-1,50,True,5.5):
+            item["main_points"] = [dict(frame=n,label="位置")]
+            self.data(timeline.name,dict(fps=25,speed=1,items=[item]))
+            self.cli(CUT, movie, "--post", timeline, "--item", "1", fails="剪后帧号")
+
+    def audio(self, name, fx_gain, with_voice=True, extra=False, clip=False, n=48000, bed=0):
         path = self.folder/name
         samples = array.array("h")
         for i in range(n):
             v = int(6000*math.sin(2*math.pi*300*i/48000)) if with_voice else 0
             fx = int(2000*math.sin(2*math.pi*700*i/48000)) if 9600 <= i < 19200 or extra and i >= 38400 else 0
-            value = 32767 if clip and i == 100 else v + fx_gain*fx
+            # Independent probe, with fades, a level change and deliberate silence.
+            ramp = max(0, min(1, (i-4800)/2400, (38400-i)/2400))
+            probe = int((600 if i < 24000 else 1000)*ramp*math.sin(2*math.pi*1100*i/48000))
+            value = 32767 if clip and i == 100 else v + fx_gain*fx + bed*probe
             samples.extend([value, -value])
         if sys.byteorder == "big":
             samples.byteswap()
@@ -261,6 +282,52 @@ class Checks(unittest.TestCase):
         self.cli(MIX, mix, *args, fails="动作帧无效")
         self.data("events.json", dict(fps=25, events=[dict(event, action=1)]))
         self.assertTrue(any("动作" in r["issue"] for r in self.cli(MIX, mix, *args)["issues"]))
+
+    def test_music_and_actions(self):
+        dry = self.audio("人声.wav", 0)
+        fx = self.audio("提示.wav", 1, False)
+        music = self.audio("分轨.wav", 0, False, bed=1)
+        events = self.data("动作.json", dict(fps=25, frames=25, music=True,
+                                          events=[dict(id="按下", a=5, b=10, action=5)]))
+        args = ["--events", events, "--voice", dry, "--music", music, "--effects", fx]
+        mix = self.audio("正常.wav", 1, bed=1)
+        result = self.cli(MIX, mix, *args)
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(result["music"]["gain"], 1)
+        self.assertEqual(result["events"][0]["gain"], 1)
+        self.assertEqual(result["events"][0]["observed_onset_ms"], 200)
+        # A continuous bed must neither mask a missing cue nor count as an extra one.
+        for tag, gain in [("漏混", 0), ("重复", 2)]:
+            r = self.cli(MIX, self.audio(tag+".wav", gain, bed=1), *args)
+            self.assertTrue(any(tag in i["issue"] and i["id"] == "按下" for i in r["issues"]))
+        r = self.cli(MIX, self.audio("额外.wav", 1, bed=1, extra=True), *args)
+        self.assertTrue(any("计划外" in i["issue"] for i in r["issues"]))
+        r = self.cli(MIX, mix, "--events", events, "--voice", dry, "--effects", fx)
+        self.assertFalse(r["issues"])
+        self.assertTrue(any("缺少配乐" in s for s in r["unchecked"]))
+        self.assertNotIn("gain", r["events"][0])
+
+    def test_music_without_effects(self):
+        dry = self.audio("人声.wav", 0)
+        music = self.audio("参考.wav", 0, False, bed=1)
+        events = self.data("无音效.json", dict(fps=25, frames=25, music=True, events=[]))
+        args = ["--events", events, "--voice", dry, "--music", music]
+        mix = self.audio("混音.wav", 0, bed=1)
+        result = self.cli(MIX, mix, *args)
+        self.assertEqual(result["issues"], [])
+        self.assertFalse(any("独立音效" in s for s in result["unchecked"]))
+        for tag, gain in [("漏混", 0), ("重复", 2), ("抢字", 6)]:
+            r = self.cli(MIX, self.audio(tag+".wav", 0, bed=gain), *args)
+            self.assertTrue(any("配乐" in i["issue"] and tag in i["issue"] for i in r["issues"]))
+        r = self.cli(MIX, mix, "--events", events, "--music", music)
+        self.assertTrue(any("未核配乐" in s for s in r["unchecked"]))
+        self.cli(MIX, mix, *args[:-1], dry, fails="同一文件")
+        self.cli(MIX, mix, *args[:-1], self.audio("短.wav", 0, False, n=24000), fails="长度不一致")
+        self.data(events.name, dict(fps=25, music=False, events=[]))
+        self.cli(MIX, mix, *args, fails="无配乐")
+        self.assertFalse(self.cli(MIX, self.audio("纯人声.wav", 0), *args[:-2])["issues"])
+        self.data(events.name, dict(fps=25, music="false", events=[]))
+        self.cli(MIX, mix, *args, fails="true 或 false")
 
 
 if __name__ == "__main__":

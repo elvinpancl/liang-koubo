@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from layers import FF, need, probe, read
+from layers import FF, need, probe, read, canvas_matches
 
 
 def preview(plan_path,key,source,out,context):
@@ -27,9 +27,9 @@ def preview(plan_path,key,source,out,context):
     streams=probe(source)
     video, = [s for s in streams if s["codec_type"]=="video"]
     audio, = [s for s in streams if s["codec_type"]=="audio"]
-    need([video["width"],video["height"]]==plan["size"] and int(video["nb_frames"])==plan["frames"]
+    need(canvas_matches(video,plan["size"]) and int(video["nb_frames"])==plan["frames"]
          and Fraction(video["avg_frame_rate"])==Fraction(video["r_frame_rate"])==fps
-         and all(abs(float(s["start_time"]))<.001 for s in (video,audio)),"需同版恒定帧率、同尺寸、零起点音画")
+         and all(abs(float(s["start_time"]))<.001 for s in (video,audio)),"需同版恒定帧率、同尺寸、已转正的方形像素、零起点音画")
     pad = math.ceil(fps*Fraction(str(context)))
     a,b=part["a"],part["b"]
     start,end=max(0,a-pad),min(plan["frames"],b+pad)
@@ -56,7 +56,7 @@ def preview(plan_path,key,source,out,context):
         streams=probe(target)
         v,=[s for s in streams if s["codec_type"]=="video"]
         s,=[s for s in streams if s["codec_type"]=="audio"]
-        need(int(v["nb_frames"])==end-start and Fraction(v["avg_frame_rate"])==fps
+        need(canvas_matches(v,plan["size"]) and int(v["nb_frames"])==end-start and Fraction(v["avg_frame_rate"])==fps
              and abs(float(s["duration"])-(hi-lo))<.05, "试看音画长度异常")
         need(read(plan_path)==plan, "方案已变动")
         subprocess.run(verify,check=True,stdout=subprocess.DEVNULL)

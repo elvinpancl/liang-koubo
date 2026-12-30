@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src 'self' file: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>审核工作台</title>
+<style>/* REVIEW_CSS */</style>
+</head>
+<body>
+<!-- REVIEW_DATA -->
+<header>
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#116a58"/><g stroke="#ecfff5" stroke-width="2.2" fill="none" stroke-linecap="round"><path d="M8 14V9h5M23 9h5v5M28 22v5h-5M13 27H8v-5"/></g><path d="M15 12.7 23.5 18 15 23.3Z" fill="#d6fa88"/></svg><h1>审核工作台</h1></div>
+  <span class="crumb" data-icon="chevron"></span><span id="project"></span><span id="stage"></span>
+  <div class="spacer"></div>
+  <div id="sync" role="status"></div>
+  <button id="help" class="icon" title="操作说明和快捷键（?）" data-icon="help"></button>
+  <button id="import" class="secondary" data-icon="import">导入批注</button><input id="file" type="file" accept=".json,application/json" hidden>
+  <button id="export" class="primary" data-icon="download">导出给 AI<span id="total"></span></button>
+</header>
+<div id="historyNotice" role="status" hidden></div>
+<main>
+  <section id="editor" aria-label="视频审阅">
+    <div id="clipBar">
+      <button id="prevClip" class="icon" data-icon="left" title="上一条视频"></button>
+      <label class="picker"><span id="num"></span><strong id="clipName"></strong><i data-icon="down"></i><select id="clips" aria-label="切换视频"></select></label>
+      <button id="nextClip" class="icon" data-icon="right" title="下一条视频"></button>
+      <div class="spacer"></div><span id="technical"></span>
+      <button id="expand" class="icon" title="专注看画面（F）" data-icon="expand"></button>
+    </div>
+    <div id="screen">
+      <div id="workarea">
+        <div id="surface">
+          <video id="movie" preload="auto" playsinline disablepictureinpicture></video>
+          <video id="preview" preload="metadata" muted playsinline disablepictureinpicture aria-hidden="true"></video>
+          <svg xmlns="http://www.w3.org/2000/svg" id="art" preserveAspectRatio="none" aria-label="在画面上拖动圈画"></svg>
+        </div>
+      </div>
+      <div id="tools" role="toolbar" aria-label="画面标注工具">
+        <button data-tool="pointer" title="播放或拖动画面（V）" data-icon="pointer"></button>
+        <div class="line"></div>
+        <button data-tool="ellipse" title="圈选（C）" data-icon="ellipse"></button>
+        <button data-tool="rect" title="方框（R）" data-icon="rect"></button>
+        <button data-tool="arrow" title="箭头（A）" data-icon="arrow"></button>
+        <button data-tool="pen" title="自由画笔（P）" data-icon="pen"></button>
+        <button id="colour" title="切换标注颜色"><span></span></button>
+        <div class="line"></div>
+        <button id="undo" title="撤销上笔（⌘ Z）" data-icon="undo"></button>
+        <button id="hideMarks" title="隐藏或显示圈注（H）" data-icon="eye"></button>
+      </div>
+      <div id="zoomTools"><button data-icon="minus" id="zoomOut" title="缩小画面"></button><button id="resetZoom" title="还原画面">100%</button><button data-icon="plus" id="zoomIn" title="放大细节"></button></div>
+      <div id="hint" hidden></div>
+      <div id="error" role="alert" hidden></div>
+    </div>
+    <div id="controls">
+      <div class="time">
+        <div class="clock"><button id="seekTo" title="输入时码跳转（G）">00:00:00:00</button><span class="divider">/</span><span id="duration" title="总时长"></span></div>
+        <button id="frame" data-icon="hash" aria-label="按帧号跳转"><span class="sr-only"></span></button>
+      </div>
+      <div class="transport">
+        <button class="icon" id="back" title="上一帧（←）" data-icon="back"></button>
+        <button class="icon" id="play" title="播放或暂停（空格）" data-icon="play"></button>
+        <button class="icon" id="forward" title="下一帧（→）" data-icon="forward"></button>
+      </div>
+      <div class="extras">
+        <button id="loop" class="icon" title="循环播放选段（L）" data-icon="loop"></button>
+        <button id="mute" class="icon" title="静音或恢复声音（M）" data-icon="sound"></button>
+        <label class="picker speed"><span id="speedText">1×</span><i data-icon="down"></i><select id="speed" aria-label="播放速度">
+          <option value=".25">0.25×</option><option value=".5">0.5×</option><option value=".75">0.75×</option><option selected value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+        </select></label>
+      </div>
+    </div>
+    <div id="timeline">
+       <div id="track" aria-label="视频时间轴，悬停预览，点击或拖动定位，按 I 和 O 选段" tabindex="0" role="slider" aria-valuemin="0">
+          <div id="ticks" aria-hidden="true"></div>
+          <div id="film" aria-hidden="true"></div>
+          <div id="region" hidden></div><div id="pins"></div><div id="head"></div>
+          <div id="skimmer" aria-hidden="true" hidden></div><div id="hoverTime" aria-hidden="true" hidden></div>
+       </div>
+    </div>
+    <div id="tips"><span><kbd>空格</kbd> 播放</span><span><kbd>←</kbd><kbd>→</kbd> 逐帧</span><span><kbd>I</kbd><kbd>O</kbd> 选段</span><span><kbd>N</kbd> 批注</span><div class="spacer"></div><span id="frameBase"></span></div>
+  </section>
+  <aside id="sidebar">
+    <div class="tabs">
+      <button id="notesTab" class="active" data-icon="comments">批注 <b id="count">0</b></button>
+      <button id="marksTab" data-icon="list">字幕与定位 <b id="markCount"></b></button>
+      <div class="spacer"></div><button id="search" class="icon" data-icon="search" title="查找批注或字幕"></button>
+    </div>
+    <div id="finder" hidden><input type="search" id="query" placeholder="搜索文字、批注编号…" aria-label="搜索批注或字幕"><button class="icon" id="closeSearch" title="结束搜索" data-icon="close"></button></div>
+    <div id="form">
+      <div class="row"><div id="captionTitle">新批注</div><div class="spacer"></div>
+        <button id="clearNote" class="link" hidden>取消</button>
+        <div id="modes"><button id="point">单帧</button><button id="range" title="设起点，定位到结尾后点「止」或按 O">时间段</button></div>
+      </div>
+      <div class="position">
+        <button id="anchor" data-icon="pin" title="回到批注帧"><span></span></button>
+        <button id="reanchor" class="link" title="把本条批注定位到当前帧" hidden>用当前帧</button>
+      </div>
+      <div class="row" id="bounds" hidden><button id="in" title="将播放头设为起点（I）"><i data-icon="in"></i><span></span></button><button id="out" title="将播放头设为终点（O）"><i data-icon="out"></i><span></span></button></div>
+      <div class="field">
+        <textarea id="message" maxlength="4000" placeholder="想改哪里？可以直接在画面上圈出来，再写下修改意见…" aria-label="修改意见"></textarea>
+        <div class="row">
+          <label class="picker category"><span id="categoryName"></span><i data-icon="down"></i><select id="category" aria-label="意见分类"></select></label>
+          <span id="drawCount"></span><div class="spacer"></div>
+          <button id="add" class="primary">添加批注</button>
+        </div>
+      </div>
+    </div>
+    <div class="filterRow"><div id="filters"><button data-filter="all" class="active">全部</button><button data-filter="open">待修改</button><button data-filter="resolved">已解决</button></div><div class="spacer"></div>
+      <button class="link" data-icon="sort" id="sort" title="切换排序方式">按时间</button>
+      <span id="locations" hidden>仅供定位，点击回看</span>
+    </div>
+    <div id="list"></div>
+    <div id="foot"><i data-icon="lock"></i><span>仅保存在本机，导出批注后交给 AI</span></div>
+  </aside>
+</main>
+<dialog id="guide">
+  <div class="dialogHead"><h2>怎样交代一处修改</h2><button class="icon" data-close data-icon="close" title="关闭"></button></div>
+  <ol>
+    <li>鼠标悬停在时间轴上，黄线预览对应画面，移开即返回。点击或拖动定位白色播放头，左右键逐帧微调。点左下角时码可跳转。</li>
+    <li>用圈、框、箭头或画笔标出细节。选段时按 I 设起点、O 设终点，也可点「时间段」后分别点「起」「止」。圈注固定在批注帧上。</li>
+    <li>输入修改意见，点「添加批注」。批注按视频和时间顺序编号，删除后自动补齐。点击批注可回看、编辑或标为已解决。</li>
+    <li>最后点「导出给 AI」，会下载本批视频的全部已添加批注。回到对话说「按工作台批注修改」即可。网页不上传视频，也不会直接改动工程。</li>
+  </ol>
+  <div class="keys"><span>播放 / 暂停</span><kbd>空格</kbd><span>上一帧 / 下一帧</span><kbd>← / →</kbd><span>跳到位置</span><kbd>G</kbd><span>批注 / 保存</span><kbd>N / ⌘ Enter</kbd><span>圈 / 框 / 箭头 / 画笔</span><kbd>C R A P</kbd><span>选段 / 循环</span><kbd>I O / L</kbd><span>移动 / 隐藏圈注</span><kbd>V / H</kbd><span>专注看画面</span><kbd>F</kbd></div>
+  <p>草稿保存在当前浏览器。清理浏览器数据、换浏览器或更新审片版前，请先导出。只有同一版本能导入。</p>
+</dialog>
+<dialog id="jump">
+  <form method="dialog"><div class="dialogHead"><h2>定位到画面</h2><button type="button" class="icon" data-close data-icon="close" title="关闭"></button></div>
+  <label for="destination">输入时码（时∶分∶秒∶帧）</label>
+  <input id="destination" autocomplete="off" required aria-describedby="timeHelp invalid"><p id="timeHelp">例如 00:01:12:05。也可输入 01:12.500、72.5 秒（填 72.5）或帧号 #120。</p>
+  <div class="row"><span id="invalid" role="alert"></span><div class="spacer"></div><button class="primary" type="submit">跳转</button></div></form>
+</dialog>
+<dialog id="historyDialog" aria-labelledby="historyHeading">
+  <div class="dialogHead"><h2 id="historyHeading">旧版批注</h2><button class="icon" data-close data-icon="close" title="关闭"></button></div>
+  <p id="historyContext"></p>
+  <div id="historyList"></div>
+  <div class="row"><button id="ignoreHistory" class="link">不再提醒此版</button><div class="spacer"></div>
+    <button id="exportHistory" class="primary" data-icon="download">导出旧版批注</button></div>
+</dialog>
+<dialog id="confirm">
+  <div class="dialogHead"><h2 id="question"></h2><button class="icon" data-close data-icon="close" title="关闭"></button></div>
+  <p id="detail"></p><div class="row"><div class="spacer"></div><button data-close class="secondary">取消</button><button id="accept" class="primary">确认</button></div>
+</dialog>
+<dialog id="handoff">
+  <div class="dialogHead"><h2>已发起批注下载</h2><button class="icon" data-close data-icon="close" title="关闭"></button></div>
+  <p id="summary"></p><code id="filename"></code>
+  <p>下载完成后，回到这台电脑上的对话说「按工作台批注修改」。如果更改了下载目录，请附上这个文件。导出不会上传视频或自动开始返修。</p>
+  <div class="row"><button data-close class="link">尚未保存</button><div class="spacer"></div><button id="saved" data-close class="primary">已保存到本机</button></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script>/* REVIEW_JS */</script>
+</body></html>

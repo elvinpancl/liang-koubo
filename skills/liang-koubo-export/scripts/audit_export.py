@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT/"liang-koubo/scripts"
 sys.path.insert(0,str(TOOLS))
 from layers import FF, need, probe, read
+from check_timeline import main_points
+import canvas
 import motion
 import pauses
 
@@ -32,14 +34,20 @@ def privacy_runs(hits, times):
     return runs
 
 
-def small_frames(path):
+def sample_size(size):
+    w,h = size
+    return round(w*72/min(w,h)),round(h*72/min(w,h))
+
+
+def small_frames(path, shape):
     """完整解码，逐帧保留低分辨率亮度用于筛查。"""
-    cmd = FF+["-i",str(path),"-map","0:v:0","-an","-vsync","0","-vf","scale=72:128",
+    w,h = shape
+    cmd = FF+["-i",str(path),"-map","0:v:0","-an","-vsync","0","-vf",f"scale={w}:{h}",
               "-pix_fmt","gray","-f","rawvideo","-"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
         try:
-            while block := proc.stdout.read(72*128):
-                need(len(block)==72*128, "画面帧不完整")
+            while block := proc.stdout.read(w*h):
+                need(len(block)==w*h, "画面帧不完整")
                 yield block
             need(proc.wait()==0, f"画面解码失败 {path.name}")
         finally:
@@ -97,14 +105,15 @@ def report_cadence(runs, fps, cutaways, warn, summary):
         summary.append(f"交替重复帧（{source}）" + "、".join(notes))
 
 
-def picture(path, fps, compare, warn, peaks, summary, *, cutaways=None, band=None):
+def picture(path, fps, compare, warn, peaks, summary, *, cutaways=None, band=None, shape=(72,128)):
     # 慢动作和停留只计数。卡顿要和同一张参考帧比较，不能靠相邻帧累积推断。
     before, count, same, alternating = None, 0, False, 0
     black, hold, freeze, anchor = None, None, None, None
     holds, runs = [], []
     lo,hi = band or (.70,.84)
     need(0<=lo<hi<=1,"字幕带范围无效")
-    top,bottom = 72*math.floor(128*lo),72*math.ceil(128*hi)
+    w,h = shape
+    top,bottom = w*math.floor(h*lo),w*math.ceil(h*hi)
     strip_anchor = motion_start = last_change = None
 
     def cadence(end):
@@ -123,7 +132,7 @@ def picture(path, fps, compare, warn, peaks, summary, *, cutaways=None, band=Non
         if at is not None and end-at >= Fraction(13,10)*fps:
             holds.append(end-at)
 
-    for n, frame in enumerate(small_frames(path)):
+    for n, frame in enumerate(small_frames(path, shape)):
         count += 1
         dark = sum(frame)<len(frame)*9 and sum(x<16 for x in frame)>len(frame)*.95
         if dark and black is None:
@@ -163,7 +172,8 @@ def picture(path, fps, compare, warn, peaks, summary, *, cutaways=None, band=Non
         if n in compare:
             label, expected = compare[n]
             # 避开常见的顶部贴片与底部字幕区域，缩放和转场仍可能造成差异。
-            diffs = [abs(x-y) for x,y in zip(frame[72*24:72*88],expected[72*24:72*88])]
+            middle = slice(w*round(h*.1875),w*round(h*(.6875 if w<h else .82)))
+            diffs = [abs(x-y) for x,y in zip(frame[middle],expected[middle])]
             if sum(diffs)/len(diffs)>17 or sum(d>40 for d in diffs)>len(diffs)*.10:
                 warn(n, f"{label} 与登记空镜中央画面差异大，检查是否缺段、错位或被遮挡")
         before = frame
@@ -243,7 +253,7 @@ def plans(paths, spec, fps, warn, report):
                 times.append((c["show"],f"{key}「{c['quote']}」开始显示「{c['label']}」"))
                 times.append((c["done"],f"{key}「{c['label']}」落定"))
             if stage=="cutaways":
-                for n,frame in enumerate(small_frames(file.parent/p["asset"]),a):
+                for n,frame in enumerate(small_frames(file.parent/p["asset"],sample_size(spec["size"])),a):
                     if n in samples:
                         compare[n] = (key,frame)
                 need(samples <= compare.keys(),f"{key} 对照帧缺失")
@@ -277,8 +287,9 @@ def audit(a):
     report=dict(movie=str(path),media=meta,issues=[],unchecked=[],errors=[],summary=[])
     def warn(frame,msg):
         report["issues"].append(dict(frame=frame,at_ms=round(frame*1000/fps),issue=msg))
-    if meta["size"]!=a.size:
-        warn(0,f"实际尺寸 {meta['size']} 和目标 {a.size} 不符")
+    target = a.size
+    if video.get("sample_aspect_ratio") not in (None,"1:1","0:1","N/A"):
+        warn(0,"成片像素非正方形，核对实际显示比例")
     if meta["channels"] < 2 or meta["sample_rate"] < 44100:
         warn(0,"导出为单声道或采样率低于 44.1 kHz")
     if (meta["video"],meta["audio"],meta["color"])!=("h264","aac","bt709"):
@@ -286,6 +297,11 @@ def audit(a):
     if a.project:
         timeline=read(a.project/"制作过程/当前剪辑时间线.json")
         need(1<=a.item<=len(timeline["items"]),"时间线编号越界")
+        entry = timeline["items"][a.item-1]
+        if canvas.item_aspect(entry):
+            if target and target != entry["size"]:
+                warn(0, f"指定尺寸 {target} 和本条时间线 {entry['size']} 不符")
+            target = target or entry["size"]
         expected=timeline["items"][a.item-1]["frames"] / Fraction(str(timeline["fps"]))
         if abs(round(expected*fps)-meta["frames"])>0:
             warn(0,"总帧数与时间线折算结果不一致")
@@ -295,6 +311,17 @@ def audit(a):
         report["unchecked"].append("没有提供拍摄帧率或时间线")
     if a.fps and fps!=a.fps:
         warn(0,"导出帧率与指定帧率不符")
+    if not target:
+        report["unchecked"].append("未提供交付宽高或带画幅的时间线，未核对目标尺寸")
+    elif meta["size"] != target:
+        warn(0,f"实际尺寸 {meta['size']} 和目标 {target} 不符")
+    try:
+        ratio = canvas.aspect_of(meta["size"])
+    except ValueError as exc:
+        warn(0,str(exc))
+        ratio = None
+    meta["aspect"] = ratio
+    zone = a.zone or canvas.ZONES.get(ratio, (.60,.90))
     try:
         refs,shots=plans(a.plan,meta,fps,warn,report)
         if a.main_only:
@@ -305,6 +332,21 @@ def audit(a):
     except (OSError,ValueError,TypeError,KeyError,IndexError,ArithmeticError) as e:
         report["errors"].append(f"画面版本及跨轨检查未完成，{e}")
         refs,shots={},None
+    # 单独核对主轨位置，某一层的记录有误时仍保留其他层的检查结果。
+    if a.project and "main_points" in entry:
+        if round(expected*fps) != meta["frames"]:
+            report["unchecked"].append("时长与第 2 步不符，未沿用主轨定位点，请先核对版本")
+        else:
+            try:
+                points = report.setdefault("points", [])
+                factor = fps / Fraction(str(timeline["fps"]))
+                for point in main_points(entry):
+                    frame = min(meta["frames"]-1, round(point["frame"]*factor))
+                    points.append(dict(frame=frame, label=point["label"]))
+                points.sort(key=lambda point: point["frame"])
+            except ValueError as e:
+                report["errors"].append(f"第 2 步主轨定位点核验失败，{e}")
+
     def collect(tool, params):
         data = job(TOOLS/tool, *params, diagnostics=True)
         for point in data["issues"]:
@@ -313,7 +355,7 @@ def audit(a):
 
     visual = {}
     if a.srt:
-        params=[a.srt,"--json","--zone",*map(str,a.zone),"--ocr" if a.ocr else "--video",a.ocr or path]
+        params=[a.srt,"--json","--zone",*map(str,zone),"--ocr" if a.ocr else "--video",a.ocr or path]
         if a.project:
             params.extend(["--project",a.project,"--item",str(a.item)])
         for key in ("words","dry_words","exceptions"):
@@ -361,7 +403,9 @@ def audit(a):
     else:
         report["unchecked"].append("没有可用的整帧识字结果，未扫画面敏感信息")
     peaks=pauses.levels(path)
-    count=picture(path,fps,refs,warn,peaks,report["summary"],cutaways=shots,band=visual.get("band"))
+    band = visual.get("band") or a.zone or (zone if ratio in canvas.CAPTIONS else None)
+    count=picture(path,fps,refs,warn,peaks,report["summary"],cutaways=shots,band=band,
+                  shape=sample_size(meta["size"]))
     if count!=meta["frames"]:
         warn(0,"解码与登记帧数不一致")
     if abs(len(peaks)*10-count*1000/fps)>1000/fps+10:
@@ -371,19 +415,20 @@ def audit(a):
             warn(math.floor(start*fps/1000),f"静音约 {end-start} 毫秒，核对气口和尾音")
     if a.events:
         params=[path,"--events",a.events]
-        for key in ("voice","effects"):
+        for key in ("voice","music","effects"):
             if getattr(a,key):
                 params.extend(["--"+key,getattr(a,key)])
         try:
             result=collect("check_mix.py",params)
             report["unchecked"].extend(result["unchecked"])
             report["sound"]=result["events"]
+            report["music"]=result["music"]
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as e:
             report["errors"].append(f"混音检查未完成，{e}")
     else:
-        report["unchecked"].append("未提供音效清单，不判定响次")
+        report["unchecked"].append("未提供声音事件表，不判定音效响次或配乐混入情况")
     report["issues"].sort(key=lambda x:x["frame"])
-    report["unchecked"].append("逐点复看人脸、动作、证据、原生美颜和实际引用，复听音画同步与听感")
+    report["unchecked"].append("对照第 2 步已审版复看人物美颜、调色和情绪节奏，核实动作、证据、引用与音画同步")
     return report
 
 
@@ -414,20 +459,20 @@ def main():
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument("movie",type=Path)
     cli.add_argument("--plan",type=Path,action="append",default=[])
-    cli.add_argument("--size",type=int,nargs=2,default=[1080,1920])
+    cli.add_argument("--size",type=int,nargs=2,help="交付宽高，缺省时读取本条时间线")
     cli.add_argument("--fps",type=Fraction)
     cli.add_argument("--item",type=int)
     cli.add_argument("--main-only",action="store_true",help="确认整段只有真人主讲，没有空镜或动画")
-    cli.add_argument("--zone",type=float,nargs=2,default=[.60,.90])
+    cli.add_argument("--zone",type=float,nargs=2,help="实际字幕带上下沿占画高的比例")
     cli.add_argument("--listen",action="store_true",help="按审定剪辑顺序复听原片转写")
     cli.add_argument("--term",action="append",default=[],help="人名或产品名，同音也提示")
     cli.add_argument("--dry-words",type=Path,help="同时间线未混音乐的词戳")
-    for key in ("project","srt","ocr","words","exceptions","events","voice","effects","html"):
+    for key in ("project","srt","ocr","words","exceptions","events","voice","music","effects","html"):
         cli.add_argument("--"+key,type=Path)
     a=cli.parse_args()
-    if (a.project is None)!=(a.item is None) or ((a.voice or a.effects) and not a.events) or (
+    if (a.project is None)!=(a.item is None) or ((a.voice or a.music or a.effects) and not a.events) or (
             (a.words or a.exceptions or a.dry_words or a.listen or a.term) and not a.srt) or (a.exceptions and not a.project):
-        cli.error("项目配条目，原声与音效轨配事件表，词戳配字幕，换写还需审定项目")
+        cli.error("项目配条目，人声、配乐与音效参考轨配事件表，词戳配字幕，换写还需审定项目")
     try:
         report=audit(a)
         if a.html:

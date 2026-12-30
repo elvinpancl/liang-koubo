@@ -1,4 +1,4 @@
 interface:
-  display_name: "liang-koubo-sound（第 5 步 · 口播收藏音效）"
-  short_description: "只用剪映本人收藏，在独立轨上安排层级和响度，交付逐点对听"
-  default_prompt: "请使用 $liang-koubo-sound，只处理剪映收藏音效并交试听，锁定其他轨道，不开始解释画面或导出。"
+  display_name: "liang-koubo-sound（第 6 步 · 口播声音设计与混音）"
+  short_description: "接续手调混音，按动作挑收藏音效，用户定曲后加音乐"
+  default_prompt: "请使用 $liang-koubo-sound，已有手调就先核对并保留。需要配乐建议时，在第 6 步结合文案、口播和画面逐条给风格和搜索词，由我找音乐。未选定不加背景音乐，选定后仍在第 6 步只加入我指定的曲目。复核人声，按最终动作配本人剪映收藏音效，分轨混音交试听，不导出成片。"

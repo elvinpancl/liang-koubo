@@ -81,6 +81,21 @@ class Export(unittest.TestCase):
         self.assertTrue(any("近静音" in x["issue"] and x["frame"] == 4 for x in r["issues"]))
         self.assertTrue(self.cli(movie, "--events", self.folder/"缺.json", code=2)["errors"])
 
+    def test_music_reference_reaches_mix_check(self):
+        movie = self.movie("成片.mp4", "blue")
+        reference = self.movie("对照.mp4", "red")
+        silent = self.movie("静音轨.mp4", "green", mute=True)
+        events = self.spec("无音效.json", dict(fps=25, frames=25, events=[], music=True))
+        args = ["--events", events, "--voice", silent, "--music", reference]
+        r = self.cli(movie, *args)
+        self.assertEqual(r["music"]["gain"], 1)
+        self.assertEqual(r["sound"], [])
+        missing = self.movie("漏混.mp4", "red", mute=True)
+        r = self.cli(missing, *args, code=1)
+        self.assertTrue(any("配乐疑似漏混" in i["issue"] for i in r["issues"]))
+        self.assertTrue(self.cli(movie, *args[:-1], self.folder/"缺.wav", code=2)["errors"])
+        self.cli(movie, "--music", reference, code=2)
+
     def test_crash_is_not_a_completed_report(self):
         sys.path.insert(0, str(AUDIT.parent))
         import audit_export
@@ -361,6 +376,33 @@ class Export(unittest.TestCase):
         self.cli(movie, "--voice", movie, code=2)
         self.cli(movie, "--project", self.folder, code=2)
 
+    def test_export_maps_main_points_without_changing_the_movie(self):
+        movie = self.movie("带效果的成片.mp4", "blue")
+        original = movie.read_bytes()
+        (self.folder/"制作过程").mkdir()
+        entry = dict(frames=50, main_points=[dict(frame=49, label="转头看脸缘"),
+                    dict(frame=12, label="反问 <留停顿>"),dict(frame=0, label="调色")])
+        timeline = dict(fps=50, items=[dict(frames=100),entry])
+        name = "制作过程/当前剪辑时间线.json"
+        source = self.spec(name,timeline)
+        page = self.folder/"定位.html"
+        args = ["--project",self.folder,"--item","2"]
+        report = self.cli(movie,*args,"--html",page)
+        self.assertEqual([(p["frame"],p["label"]) for p in report["points"]],
+                         [(0,"调色"),(6,"反问 <留停顿>"),(24,"转头看脸缘")])
+        self.assertIn("反问 &lt;留停顿&gt;",page.read_text())
+        self.assertEqual(json.loads(source.read_text()),timeline)
+        entry["frames"]=51
+        self.spec(name,timeline)
+        mismatched = self.cli(movie,*args,code=1)
+        self.assertEqual(mismatched["points"],[])
+        self.assertTrue(any("未沿用主轨定位点" in note for note in mismatched["unchecked"]))
+        entry["frames"]=50
+        entry["main_points"][0]["label"]=" "
+        self.spec(name,timeline)
+        self.assertIn("缺少复看说明",self.cli(movie,*args,code=2)["errors"][0])
+        self.assertEqual(movie.read_bytes(),original)
+
     def test_shot_with_audio_and_context(self):
         original = self.movie("无字.mp4","white",defects=True)
         shot = self.movie("独立.mp4","blue",silent_track=True)
@@ -412,13 +454,22 @@ class Export(unittest.TestCase):
         self.assertEqual(clean["compared_frames"], 1)
         self.assertEqual([p["frame"] for p in clean["points"]], [0,24])
         self.assertEqual(clean["issues"], [])
+        (self.folder/"制作过程").mkdir()
+        point = dict(frame=12, label="听反问后的停顿")
+        self.spec("制作过程/当前剪辑时间线.json",
+                  dict(fps=25, items=[dict(frames=25, main_points=[point])]))
+        combined = ("--plan",file,"--project",self.folder,"--item","1")
+        both = self.cli(native, *combined)
+        self.assertEqual(both["points"],[clean["points"][0],point,clean["points"][1]])
+        self.assertEqual(both["issues"],[])
         diff = self.cli(missing, "--plan", file, code=1)
         self.assertTrue(any(i["frame"] == 12 and "s1" in i["issue"] and "画面差异" in i["issue"]
                             for i in diff["issues"]), diff)
         plan["parts"][0]["content"] = "版本已变"
         self.spec(file.name, plan)
-        stale = self.cli(native, "--plan", file, code=2)
+        stale = self.cli(native, *combined, code=2)
         self.assertIn("已过期", "".join(stale["errors"]))
+        self.assertEqual(stale["points"],[point])
         self.assertEqual(stamp.read_bytes(), prior)
 
 

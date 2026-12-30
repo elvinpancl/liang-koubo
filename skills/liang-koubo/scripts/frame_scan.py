@@ -26,7 +26,9 @@ def info(src):
     aspect = v.get('sample_aspect_ratio') or '1:1'
     if aspect not in ('N/A', '0:1'):
         w = round(w*float(Fraction(aspect.replace(':', '/'))))
-    if int(rotation) % 180:
+    rotation = float(rotation)
+    need(math.isfinite(rotation) and rotation % 90 == 0, '旋转角不是 90° 的整数倍，请核对实际显示画幅')
+    if rotation % 180:
         w, h = h, w
     duration = float(v.get('duration') or raw['format']['duration'])
     need(math.isfinite(duration) and duration > 0 and min(w, h) > 0, '画幅或时长无效')

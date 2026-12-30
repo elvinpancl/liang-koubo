@@ -1,4 +1,0 @@
-interface:
-  display_name: "liang-koubo-publish（第 9 步 · 口播多平台投稿）"
-  short_description: "限本批授权，核对稿件、账号、原创、自荐和排期，区分提交与公开"
-  default_prompt: "请使用 $liang-koubo-publish，只执行本批已明确授权的投稿动作，逐条回查真实状态，未授权不提交。"

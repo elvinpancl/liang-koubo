@@ -1,4 +1,4 @@
 interface:
   display_name: "liang-koubo-export（第 7 步 · 口播剪映原生导出）"
-  short_description: "按拍摄帧率与已审工程核对原生美颜、混音、字幕及切点，验后替换"
-  default_prompt: "请使用 $liang-koubo-export，只导出指定工程，核对原生效果、帧率、声音和逐句画面，交片后停止。"
+  short_description: "导出时对照已审主轨核验美颜、调色和节奏，核对帧率、混音及字幕"
+  default_prompt: "请使用 $liang-koubo-export，只导出指定工程，对照第 2 步已审版核验美颜、调色和情绪节奏，需改就标出时码，回第 2 步处理。复核帧率、人声、用户选定的配乐或无配乐状态、音效和逐句画面，交片后停止。"

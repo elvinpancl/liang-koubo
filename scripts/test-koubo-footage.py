@@ -31,6 +31,36 @@ def run(*cmd, code=0):
 
 
 class TestFootage(unittest.TestCase):
+    def test_display_rotation(self):
+        info = dict(width=1440,height=1080,sample_aspect_ratio='4:3',duration='1',tags={'rotate':'90'})
+        with patch.object(frame_scan,'PROBE','ffprobe'), patch.object(frame_scan.subprocess,'check_output',
+                side_effect=lambda cmd:json.dumps(dict(streams=[info]))):
+            self.assertEqual(frame_scan.info(f.HERE),(1.,1080,1920))
+            info.update(side_data_list=[dict(rotation=-180)])
+            self.assertEqual(frame_scan.info(f.HERE),(1.,1920,1080))
+            info['side_data_list'][0]['rotation']=90.5
+            with self.assertRaisesRegex(ValueError,'旋转角'):
+                frame_scan.info(f.HERE)
+
+    def test_one_index_three_aspects(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            src=Path('素材.mp4').resolve()
+            src.write_bytes(b'placeholder')
+            idx=Path('index.json')
+            samples=[dict(t=.5,faces=[[.08,.3,.15,.3]])]
+            clip=dict(path=str(src),size=[1920,1080],duration=1,sha256=f.digest(src),
+                      shots=[dict(start=0,end=1,quality=[],samples=samples)])
+            idx.write_text(json.dumps(dict(format=f.FORMAT,clips=[clip],notes=None,method=f.method(False))))
+            original=idx.read_bytes()
+            for ratio,crop,risk in [('16:9',[0,0,1,1],''),('4:3',[.125,0,.75,1],'切脸'),
+                                    ('9:16',[175/512,0,81/256,1],'裁掉脸')]:
+                hit,=run('search',idx,'--aspect',ratio,'--preview','画幅.html')
+                self.assertEqual(hit['crop'],crop)
+                self.assertEqual(hit['aspect'],ratio)
+                self.assertEqual([s for s in hit['issues'] if '脸' in s],['0.50s '+risk] if risk else [])
+                self.assertIn(ratio,Path('画幅.html').read_text())
+            self.assertEqual(idx.read_bytes(),original)
+
     def test_faces(self):
         args = Namespace(video=Path('clip.mp4'), start=0., end=1., fps='2',
                          crop=[.3,0,.4,1], avoid=[[0,0,1,.2]])

@@ -1,4 +1,4 @@
 interface:
   display_name: "liang-koubo-cut（第 2 步 · 口播无字粗剪）"
-  short_description: "核对已审原话，检测气口候选，按分句速度剪后复听"
-  default_prompt: "请使用 $liang-koubo-cut，只按最新审定稿制作无字粗剪，交视频和时间线后停止，不做字幕。"
+  short_description: "按已审原话剪气口、定情绪节奏、平衡人声，完成主讲调色和原生美颜"
+  default_prompt: "请使用 $liang-koubo-cut，按最新审定稿剪气口、调情绪节奏和人声，完成构图、调色和原生美颜，保留手调或指定原肤质。交带实际效果的无字视频和时间线后停止，不做字幕。"

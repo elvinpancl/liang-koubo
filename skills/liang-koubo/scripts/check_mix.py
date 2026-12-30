@@ -1,4 +1,4 @@
-"""Check an aligned mix against approved cue frames, dry voice and/or an effects-only stem."""
+"""Check an aligned mix against cue frames and optional voice, music and effects stems."""
 import argparse
 from array import array
 from contextlib import ExitStack
@@ -50,7 +50,17 @@ def measure(paths):
             if "voice" in chunks:
                 voice = chunks["voice"]
                 diff = [m-v for m, v in zip(mix, voice)]
+                if "music" in chunks:
+                    music = chunks["music"]
+                    # Estimate music independently before subtracting its approved envelope.
+                    bed = ([d-f for d, f in zip(diff, chunks["effects"])]
+                           if "effects" in chunks else diff)
+                    row["bed"] = power(bed)
+                    row["bed_dot"] = sum(x*y for x, y in zip(bed, music))/len(music)
+                    diff = [d-b for d, b in zip(diff, music)]
                 row.update(voice=power(voice), diff=power(diff))
+            if "music" in chunks:
+                row["music"] = power(chunks["music"])
             if "effects" in chunks:
                 fx = chunks["effects"]
                 row["effects"] = power(fx)
@@ -64,6 +74,53 @@ def measure(paths):
     return blocks, count*500/HZ
 
 
+def check_music(blocks, covered, stem, report, warn, unchecked):
+    """Compare the rendered music envelope, excluding unresolved FX windows."""
+    if max(r["music"] for r in blocks) < .001:
+        warn(0, "配乐参考轨近静音，核对导出、静音及增益")
+        return
+    if "bed" not in blocks[0]:
+        unchecked.append("无同增益人声，未核配乐是否按计划混入")
+        return
+    if not stem and any(covered):
+        unchecked.append("缺少独立音效轨，音效覆盖处未单独核配乐")
+    energy = observed = dot = 0
+    pending = set()
+    # Pool 200 ms at a time so a brief breath or one transient is not a level decision.
+    window = 200 // MS
+    for start in range(0, len(blocks), window):
+        rows = [r for j, r in enumerate(blocks[start:start+window], start)
+                if stem or not any(covered[max(0, j-1):j+2])]
+        current = set()
+        expected = sum(r["music"]**2 for r in rows)
+        if rows and expected >= len(rows)*1e-6:
+            actual = sum(r["bed"]**2 for r in rows)
+            cross = sum(r["bed_dot"] for r in rows)
+            energy += expected
+            observed += actual
+            dot += cross
+            if actual < .04*expected:
+                current.add("配乐疑似漏混或衰减过多")
+            elif cross < .72*math.sqrt(expected*actual):
+                current.add("配乐波形不符，复核进退、对齐和其他轨")
+            elif cross >= 1.65*expected:
+                current.add("配乐增益偏高，疑似重复混入")
+            elif cross < .7*expected:
+                current.add("配乐增益偏低，复核淡化与手调")
+            speech = [r for r in rows if r["voice"] >= .01]
+            if len(speech) >= window//2 and sum(r["bed"]**2 for r in speech) > .25*sum(
+                    r["voice"]**2 for r in speech):
+                current.add("配乐接近或盖过人声，复听是否抢字")
+        for issue in sorted(current - pending):
+            warn(start*MS, issue)
+        pending = current
+    if energy:
+        report.update(gain=round(dot/energy, 3),
+                      correlation=round(dot/math.sqrt(energy*observed), 3) if observed else 0)
+    else:
+        unchecked.append("无可分离的有效配乐区间，未核配乐增益")
+
+
 def inspect(manifest, blocks, duration, paths):
     fps = Fraction(str(manifest["fps"]))
     if not 0 < fps <= 240 or not isinstance(manifest["events"], list):
@@ -74,10 +131,19 @@ def inspect(manifest, blocks, duration, paths):
     issues, events, ids = [], [], set()
     covered = bytearray(len(blocks))
     unchecked = ["仅测采样峰值、短时电平和声轨差异。真峰值、音色、听感、收藏归属及剪映引用需另核。"]
-    dry, stem = "voice" in paths, "effects" in paths
-    if not dry:
+    music = "music" in paths
+    planned = manifest.get("music", True if music else None)
+    if "music" in manifest and type(planned) is not bool:
+        raise ValueError("事件表 music 必须为 true 或 false")
+    if music and planned is False:
+        raise ValueError("事件表标记无配乐，不能同时传配乐参考轨")
+    music_report = dict(planned=planned, reference=music)
+    dry, stem = "voice" in paths and (not planned or music), "effects" in paths
+    if planned and not music:
+        unchecked.append("有配乐但缺少配乐参考轨，不用混音减人声判断音效或计划外声音，未核配乐")
+    if "voice" not in paths:
         unchecked.append("无同增益人声对照，不能分离混音中的音效或判断抢字")
-    if not stem:
+    if not stem and manifest["events"]:
         unchecked.append("无独立音效轨，不能确认漏混、重复增益或音色")
 
     def warn(ms, issue, event=None):
@@ -121,7 +187,7 @@ def inspect(manifest, blocks, duration, paths):
         if action is not None and abs(onset - action*1000/fps) > MS+1000/fps:
             warn(onset, "起响与动作不同步，复看动作帧和素材前导静音", uid)
         if dry and stem:
-            # Least-squares gain and coherence for the residual (mix - dry) versus the expected stem.
+            # Compare mix minus voice and any approved music with the expected FX.
             energy = sum(r["effects"]**2 for r in rows)
             residual = sum(r["diff"]**2 for r in rows)
             dot = sum(r["dot"] for r in rows)
@@ -153,6 +219,8 @@ def inspect(manifest, blocks, duration, paths):
                 if max(gaps) < -27:
                     warn(actual, "音效相对人声偏低，复听能否听见", uid)
 
+    if music:
+        check_music(blocks, covered, stem, music_report, warn, unchecked)
     # Report the first block of each continuous anomaly, allowing a block of codec smearing.
     pending = set()
     for j, row in enumerate(blocks):
@@ -163,25 +231,26 @@ def inspect(manifest, blocks, duration, paths):
             if stem and db(row["effects"]) > -55:
                 current.add("独立音效轨在计划外有声，查多响或尾音")
             if dry and db(row["diff"]) > -42:
-                current.add("混音在计划外与人声不同，查多响、其他轨或人声增益")
+                current.add("混音在音效计划外与参考不符，查多响、漏混、其他轨或增益")
         for issue in sorted(current - pending):
             warn(j*MS, issue)
         pending = current
     return dict(inputs={k: str(v) for k, v in paths.items()}, duration_ms=duration,
-                peak_dbfs=db(max(r["peak"] for r in blocks)), events=events,
+                peak_dbfs=db(max(r["peak"] for r in blocks)), events=events, music=music_report,
                 issues=sorted(issues, key=lambda x: x["at_ms"]), unchecked=unchecked)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("mix", type=Path)
-    ap.add_argument("--voice", type=Path, help="同时间线无音效人声")
+    ap.add_argument("--voice", type=Path, help="同时间线、不含音乐和音效的独立人声")
+    ap.add_argument("--music", type=Path, help="含已审增益、淡化和压低，以静音补齐的独立配乐轨")
     ap.add_argument("--effects", type=Path, help="含预定增益、以静音补齐的独立音效轨")
     ap.add_argument("--events", type=Path, required=True)
     a = ap.parse_args()
     paths = {k: p for k, p in vars(a).items() if p and k != "events"}
     if len({p.resolve() for p in paths.values()}) != len(paths):
-        raise ValueError("混音、人声与独立音效轨不能引用同一文件")
+        raise ValueError("混音、人声、配乐与音效轨不能引用同一文件")
     manifest = json.loads(a.events.read_bytes())
     blocks, duration = measure(paths)
     result = inspect(manifest, blocks, duration, paths)

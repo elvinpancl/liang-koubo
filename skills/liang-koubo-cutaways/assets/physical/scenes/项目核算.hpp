@@ -1,9 +1,9 @@
 // 把一笔项目拆成两摞实物比高低。stack.books 是成本册数，stack.level 是现金平齐到第几册，高度只作示意。
 using Archive::disc;
-constexpr float deck=.62f, tray=.10f, unit=.60f, foot=deck+tray;
-constexpr float gapX=1.36f, gate=1.20f, post=2.66f, parked=foot+5*unit+.86f;
+constexpr float deck=.62f, tray=.10f, baseUnit=.60f, foot=deck+tray;
+constexpr float gapX=1.36f, gate=1.20f, post=2.66f, parked=foot+5*baseUnit+.86f;
 int books=5, level=3, layers=10;
-float pitch=.18f, cash=0;
+float unit=baseUnit, pitch=.18f, cash=0;
 
 float drop(int i,float height){            // 先加速落下，触地后压一下
  float p=phase(i);
@@ -57,7 +57,7 @@ void ledger(int i,float lift){
  }
  box(x,c,f+.07f,1.66,h-.10f,.045,BRASS,.02);
  box(x,c,f+.09f,1.60,h-.145f,.02,PAPER,.008);
- mark(i,x,c,f+.103f,1.44,.385,INK);
+ mark(i,x,c,f+.103f,1.44,std::min(.56f,.385f+(unit-baseUnit)),INK);
  turn(0);
 }
 // 一沓钞票，中间一道封签。只做通用票面，不仿真币图案。
@@ -120,18 +120,26 @@ void gauge(float y,float loss){
  box(0,y,gate,5.3,.085,.10,GOLD,.02);
  box(0,y,gate+.052f,5.1,.02,.008,DARK);
 }
-void build(float t){
- plane([shot[@"ground"] isEqual:@"dark"]?GROUND2:GROUND);
+void balance(float t){
  books=[shot[@"stack"][@"books"] intValue];
  level=[shot[@"stack"][@"level"] intValue];
+ // 尺上给横梁留一册的行程。册数少时同步放大书脊、现金和刻度，落下的起点不变。
+ unit=shot[@"fitBill"]&&books<5?6*baseUnit/(books+1):baseUnit;
  layers=int(lroundf(level*unit/.18f));
  pitch=level*unit/layers;
  cash=foot+level*unit;
  bench();
- for(int i=0;i<books;i++)if(phase(i)>0)ledger(i,drop(i,2.6f));
+ for(int i=0;i<books;i++)if(phase(i)>0)ledger(i,drop(i,2.6f-(unit-baseUnit)*i));
  for(int k=0;k<2;k++)if(phase(books+k)>0)money(k,drop(books+k,2.4f));
  float p=phase(books+2), u=p*p*(3-2*p);
  float y=blend(parked,cash+.045f,u);
  float r=phase(books+3);
  gauge(y,r<=0?0:1-powf(1-r,3));
+}
+void build(float t){
+ plane([shot[@"ground"] isEqual:@"dark"]?GROUND2:GROUND);
+ if(!shot[@"wide"]){balance(t);return;}
+ // 只加宽比较台和实物，册厚、现金高度、铜尺刻度都沿用同一标尺。
+ Pose bench;bench.scale.x=[shot[@"wide"] isEqual:@"16:9"]?1.49f:1.18f;
+ place(bench,[&]{balance(t);});
 }

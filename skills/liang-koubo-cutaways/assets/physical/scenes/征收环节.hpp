@@ -30,11 +30,11 @@ void panelling(float z){
 void badge(float x,float y,float z,float w,int word,int when,float progress,bool visible=true){
  plaque(x,y,z,w,.853,-1);
  float adjust=.59f*progress;
- if(visible)mark(word,x+adjust,y,z+.08f,1.29f,.542f,PAPER);
+ if(visible)mark(word,x+adjust,y,z+.08f,1.29f,shot[@"wide"]?.613f:.542f,PAPER);
  if(progress<=0)return;
  float face=1.23f*progress;
  box(x-1.248+face*.5f,y,z+.091,face,.691,.039,GOLD,.019);
- if(progress>.96f)mark(when,x-.646,y,z+.118,1.155,.527,INK);
+ if(progress>.96f)mark(when,x-.646,y,z+.118,shot[@"wide"]?1.186:1.155,shot[@"wide"]?.594:.527,INK);
 }
 namespace Jade { void printBangle(); }
 void plinth(float x,float z,bool retail,float paid=0){
@@ -61,6 +61,7 @@ void plinth(float x,float z,bool retail,float paid=0){
  // 收银台的销售单，抬章后纸先前送再略微翘起，印迹留在这一张上。
  box(x,y+.232,z,1.773,.026,1.87,IVORY,.013);
  Pose sheet;sheet.pos=V{x,y+.252f+paid*.424f,z+paid*.389f};sheet.pitch=paid*23;
+ if(shot[@"wide"]){sheet.pos.y+=paid*.264f;sheet.pitch=paid*37;}
  place(sheet,[&]{
   box(0,0,0,1.687,.029,1.944,PAPER,.014);
   for(int i=0;i<14;i++)box(-.773+i*.118,.016,.873,.075,.004,.015,TAN);
@@ -79,7 +80,7 @@ void plinth(float x,float z,bool retail,float paid=0){
     box(0,.028,.096+sign*(.411-n*.045),1.422-.09*n,.006,n?.012:.032,STAMP);
     box(sign*(.7-.045*n),.028,.096,n?.015:.034,.006,.844-n*.088,STAMP);
    }
-   if(phase(7)>=.717f)mark(5,0,.038,.096,1.22,.573,STAMP,true);
+   if(phase(7)>=(shot[@"wide"]?.86f:.717f))mark(5,0,.038,.096,shot[@"wide"]?1.30:1.22,shot[@"wide"]?.628:.573,STAMP,true);
    turn(0);
   }
  });
@@ -397,6 +398,42 @@ void build(float t){
  // 第一组先只看出厂辊道。拉远后保留两端的相对方位。
  float door=cue(0),supply=cue(1),slide=cue(2),arrival=cue(3),liftOff=cue(4),travel=cue(5);
  float tap=cue(6),p=phase(7),press=smooth(.07,.395,p),rise=smooth(.43,.96,p);
+ if(shot[@"wide"]){
+  // 出厂、收银分别在左、右台。收银台就位后才抬章，先过终端再落到销售单上。
+  float gap=3.22f;
+  float deck=[shot[@"wide"] isEqual:@"4:3"]?.81f:.17f;
+  auto platform=[&]{
+   shade(.095,.003,.14,5.98,3.47,.43,.66);
+   box(0,deck*.48,0,5.94,deck,3.39,PCB,.058);
+   box(0,deck*.49,0,5.963,.038,3.412,BRASS,.014);
+   for(int side:{-1,1})for(int i=0;i<3;i++)
+    box(side*(2.77-i*.11),deck*.5,1.711,.036,deck*.59,.024,GOLD,.01);
+  };
+  Pose a;a.pos.x=-gap;
+  place(a,platform);a.pos.y=deck;
+  aim(t);
+  place(a,[&]{
+   panelling(0);factory(0,door,t);
+   jewel(-1.10f,floorY+.275f,-.147f+1.212f*smooth(0,.61,supply),.8f,-101*smooth(.66,1,supply));
+   plinth(slot,.11f,false);
+  });
+  if(slide>0){
+   Pose b;b.pos.x=gap+8.6f*(1-slide);
+   place(b,platform);b.pos.y=deck;
+   place(b,[&]{
+    panelling(0);counter(0,tap,smooth(.11,.43,p),smooth(.31,.86,p),slide>.998f);
+    plinth(slot,.11f,true,smooth(.50,.95,p));
+   });
+  }
+  if(arrival<=0)return;
+  float drop=smooth(.03,.93,arrival);
+  float height=6.f*(1-drop)+.045f*sinf(float(M_PI)*smooth(.93,1,arrival))+.584f*(liftOff-press)
+               +1.43f*sinf(float(M_PI)*travel)+1.24f*rise+.035f*(1-travel);
+  float x=slot+gap*(2*travel-1),z=.136f+.38f*sinf(float(M_PI)*travel)-.80f*rise;
+  shade(x+.072,deck+floorY+.268,.158,1.661,1.057,.24+height*.21,.61/(1+height*height));
+  taxSeal(x,deck+floorY+.269f+height,z,6*sin(M_PI*travel),arrival>=.54f);
+  return;
+ }
  panelling(rear);factory(rear,door,t);
  aim(t); // 先取本帧机位计算弧面反射，机位和动作帧表不变。
  jewel(-1.10f,floorY+.275f,rear-.147f+1.212f*smooth(0,.61,supply),.8f,-101*smooth(.66,1,supply));

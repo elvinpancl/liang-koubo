@@ -5,6 +5,7 @@ import json
 import math
 import re
 import sys
+import subprocess
 from fractions import Fraction
 from pathlib import Path
 
@@ -106,7 +107,24 @@ def compare_review(source, clips, opening=None):
     return None
 
 
-def check(root, item_number=None):
+def main_points(item):
+    """主轨复看位置按剪后帧号记录。旧时间线无此项时照常使用。"""
+    points = item.get("main_points", [])
+    if not isinstance(points, list):
+        raise ValueError("主轨定位点 main_points 需为数组")
+    result = []
+    for i, point in enumerate(points, 1):
+        if not isinstance(point, dict) or type(point.get("frame")) is not int or not 0 <= point["frame"] < item["frames"]:
+            raise ValueError(f"第 {i} 个主轨定位点须用剪后帧号，从 0 起且不能越界")
+        label = point.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError(f"第 {i} 个主轨定位点缺少复看说明")
+        result.append(dict(frame=point["frame"], label=label.strip()))
+    return result
+
+
+def check(root, item_number=None, *, verify_video=False):
+    import canvas
     data = json.loads((root / "制作过程/当前剪辑时间线.json").read_text(encoding="utf-8"))
     fps = float(Fraction(str(data["fps"])))
     if not (0 < fps < 1000 and data["items"] and data["audio_hz"] > 0
@@ -121,6 +139,20 @@ def check(root, item_number=None):
         items = [items[item_number - 1]]
     for item in items:
         md = root / item["script"]
+        try:
+            main_points(item)
+        except ValueError as exc:
+            errors.append(f"{md.name} {exc}")
+        try:
+            ratio = canvas.item_aspect(item)
+            if verify_video:
+                if not ratio:
+                    raise ValueError("旧时间线缺交付宽高，核对手调画布后再比主轨")
+                actual = canvas.source_size(root / item["video"])
+                if actual != item["size"]:
+                    raise ValueError(f"实测主轨 {actual} 与交付尺寸 {item['size']} 不符")
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
+            errors.append(f"{md.name} 画幅核验失败，{exc}")
         raw = md.read_bytes() if md.is_file() else None
         if not raw or hashlib.sha256(raw).hexdigest() != item["script_sha256"]:
             errors.append(f"{md.name} 稿件已变动或缺失，先重读手改稿并重新对齐")
@@ -159,11 +191,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, nargs="?", default=Path("."))
     parser.add_argument("--item", type=int, help="只核对指定条目，从 1 起")
+    parser.add_argument("--verify-video", action="store_true", help="核对各条实际无字主轨的显示宽高")
     args = parser.parse_args()
     try:
-        problems = check(args.root, args.item)
+        problems = check(args.root, args.item, verify_video=args.verify_video)
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError, OverflowError) as error:
         sys.exit(f"无法核验 {error}")
     if problems:
         sys.exit("\n".join(problems))
-    print("结构核验通过，仍须回听接点与承接词")
+    print("结构核验通过，仍须看实际美颜和调色，回听气口、承接词与情绪节奏")

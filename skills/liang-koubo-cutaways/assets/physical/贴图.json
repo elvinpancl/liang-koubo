@@ -1,0 +1,18 @@
+{
+  "size":[1440,1080], "fps":30, "samples":2, "font":"PingFangSC-Semibold",
+  "minimum":16, "zone":[0.84,0.97], "lift":0.07, "labels":[], "palette":{},
+  "outputs":{"silent":"实物贴图.mp4","sheet":"贴图分镜.jpg","preview":"原声试看.mp4"},
+  "shots":[
+    {"id":"monitor","scene":"实物贴图","surface":"monitor","length":90,
+     "stills":[0,40,89],"cues":[{"show":9,"done":43}],
+     "targets":[{"cue":0,"at":[0.57,0.48],"zoom":1.12}],
+     "media":[{"file":"录屏.mp4","kind":"video","redacted":false,
+               "read":[{"text":"到期提醒","box":[0.18,0.42,0.405,0.17]}]}]},
+    {"id":"line","scene":"实物贴图","surface":"paper","length":90,
+     "stills":[0,47,89],"cues":[{"show":5,"done":24},{"show":26,"done":70}],
+     "targets":[{"cue":0,"at":[0.5,0.50],"zoom":1.12}],
+     "highlight":{"line":0,"cue":1},
+     "media":[{"file":"原文.png","kind":"image","redacted":false,
+               "read":[{"text":"先复核，再提交","box":[0.155,0.41,0.69,0.168]}]}]}
+  ]
+}

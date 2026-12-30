@@ -44,6 +44,9 @@ def resolve(plan, p, words):
     if "cues" not in p and "recipe" not in p:
         return []
     name, cues, recipe = p["id"], p["cues"], p.get("recipe")
+    if "zone" in plan:
+        y0, y1 = plan["zone"]
+        need(0 <= y0 < y1 <= 1, "请按画高比例填写字幕带上下沿 zone")
     fps = Fraction(str(plan["fps"]))
     need(isinstance(cues, list) and cues, f"{name} 缺动作")
     if "recipe" in p:
@@ -59,6 +62,8 @@ def resolve(plan, p, words):
             need("window" in p, "请指定截图窗口")
             x,y,w,h = p["window"]
             need(0 <= x < x+w <= 1 and 0 <= y < y+h <= 1, "本片截图窗口越界")
+            if "zone" in plan:
+                need(y+h <= y0 or y >= y1, f"{name} 截图窗口占用字幕带")
     out = []
     for c in cues:
         i = c["word"]
@@ -116,6 +121,7 @@ class Shot:
     def __init__(self, plan, part, zone, base, cues):
         self.w,self.h = plan["size"]
         self.p,self.zone,self.cues = part,zone,cues
+        self.subtitle = plan.get("zone")
         self.recipe = part["recipe"]
         self.base = base
         Image,_,ops = pil()
@@ -193,7 +199,12 @@ class Shot:
         need(0<=x and 0<=y and x+layer.width<=self.w and y+layer.height<=self.h,
              f"{name} 运动路径越界，核对画面与位移")
         if self.zone:
-            need(self.zone[0]<=y and y+layer.height<=self.zone[1], f"{name} 动效越出发顶安全区")
+            left,right = self.zone[2:] or (0,self.w)
+            need(self.zone[0]<=y and y+layer.height<=self.zone[1] and left<=x and x+layer.width<=right,
+                 f"{name} 动效越出贴片安全区")
+        elif self.subtitle:
+            top,bottom = self.subtitle
+            need(y+layer.height <= top*self.h or y >= bottom*self.h, f"{name} 动效占用字幕带")
         img.alpha_composite(layer,(x,y))
 
     def frame(self,f):
@@ -252,11 +263,17 @@ def render(plan,p,zone,base,cues,path,layers):
 
 def timing(plan,p,base):
     """本地三维、HyperFrames 或 Remotion 读取同一份片内帧号。"""
+    if "aspect" in plan:
+        from canvas import item_aspect
+        item_aspect(plan)
     fps=Fraction(str(plan["fps"]))
     cues=resolve(plan,p,words_for(plan,base))
     need(cues,"当前镜头尚未标动作")
-    return dict(id=p["id"],fps=str(fps),size=plan["size"],start=p["a"],length=p["b"]-p["a"],
-                cues=[dict(c,show=c["show"]-p["a"],done=c["done"]-p["a"]) for c in cues])
+    table = dict(id=p["id"],fps=str(fps),size=plan["size"],start=p["a"],length=p["b"]-p["a"],
+                 cues=[dict(c,show=c["show"]-p["a"],done=c["done"]-p["a"]) for c in cues])
+    if "zone" in plan:
+        table["zone"] = plan["zone"]
+    return table
 
 
 if __name__=="__main__":

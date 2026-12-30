@@ -65,9 +65,68 @@ void flow(float t){
     box(0,.127f,-.856f,.148f,.069f,.019f,t>2.45f?AMBER:GOLD);
     box(0,.066f,-.463f,.183f,.115f,.172f,BRASS,.052f);
 }
+// 横屏让主机与两台收件电脑左右相对，分叉的金属导轨按原时序依次点亮。
+void sideBySide(float t){
+ bool cinema=[shot[@"wide"] isEqual:@"16:9"];
+ float left=cinema?-3.19f:-2.53f,right=cinema?2.66f:2.24f;
+ float k=cinema?1.20f:1.f;
+ Pose main;main.pos=V{left,0,0};main.scale=V{k,1,1};
+ place(main,[&]{
+  Pose table;table.scale.x=.54f;place(table,[&]{desk(0,OAK);});
+  Pose screen;screen.pos=V{0,.37f,-.51f};screen.origin=V{0,.38f,-2.72f};
+  screen.labels[13]=[shot[@"summarySlot"] intValue];
+  screen.scale=V{1.19f,1.23f,1.19f};
+  place(screen,[&]{monitor(t,.78f,false,t>=.78f);});
+  Pose input;input.pos.z=2.48f;place(input,[&]{keyboard();});
+  mouse(1.18f,.70f,surface,IVORY);
+  // 随手核票用的回单与笔，放在键盘外侧，不挡结果。
+  stack(-1.365f,.30f,.46f,.76f,5,false);
+  box(-1.376,.387,1.074,.489,.048,.491,TEAL,.016);
+  box(-1.376,.418,1.074,.444,.02,.443,IVORY);
+  for(int j=0;j<2;j++){
+   float x=1.321f+j*.16f;
+   box(x,.397,-.52,.065,.064,.814,j?PCB:TEAL,.019);
+   box(x,.397,-.154,.066,.066,.058,BRASS,.01);
+  }
+ });
+ Pose pair;pair.pos=V{right,0,0};pair.scale=V{k,1,1};
+ place(pair,[&]{
+  Pose table;table.scale.x=.77f;place(table,[&]{desk(0,IVORY);});
+  Pose pad;pad.pos.z=-2.91f;
+  place(pad,[&]{
+   notebook(-1.117f,t,3.60f,SILVER);notebook(1.117f,t,4.50f,STEEL);
+  });
+  for(int i:{-1,1}){
+   box(i*1.117,.379,1.21,1.112,.054,.195,PCB,.015);
+   box(i*1.117,.41,1.21,1.019,.021,.128,t>=(i<0?3.6f:4.5f)?MINT:BRASS,.01);
+  }
+ });
+ float start=left+1.71f*k,split=right-2.454f*k-.36f;
+ for(int side:{-1,1}){
+  float stop=right+side*1.117f*k;
+  float phase=clamp1((t-(side<0?3.60f:4.50f)+1.04f)/1.04f);
+  V route[]={{start,0,.05f},{split,0,.05f},{split,0,1.918f},{stop,0,1.918f},{stop,0,1.56f}};
+  for(int i=0;i<4;i++){
+   V a=route[i],b=route[i+1];
+   float u=clamp1(phase*4-i);
+   if(side<0||i==3||i==2){
+    line(a.x,a.z,b.x,b.z,.102,.13,.153,PCB);
+    line(a.x,a.z,b.x,b.z,.188,.092,.035,BRASS);
+   }
+   if(u>.001f && (side<0||i>=2)){
+    V c=a+(b-a)*u;
+    line(a.x,a.z,c.x,c.z,.216,.058,.026,MINT);
+    if(u<1)Archive::disc(c.x,.254f,c.z,.114,.061,LED);
+   }
+  }
+  box(stop,.167,1.564,.285,.31,.302,TEAL,.04);
+  box(stop,.342,1.564,.186,.049,.185,phase==1?MINT:BRASS,.018);
+ }
+}
 }
 void build(float t){
     plane(GROUND2);
+    if(shot[@"wide"]){Rooms::sideBySide(t);return;}
     Rooms::central(t);
     Rooms::coworkers(t);
     Rooms::flow(t);

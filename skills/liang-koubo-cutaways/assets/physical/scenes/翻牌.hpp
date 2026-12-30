@@ -31,6 +31,14 @@ void build(float t){
    box(0,0,.067*k,4.283,1.846,.045,BRASS,.019);
    box(0,0,.093*k,4.20,1.766,.034,GLASS,.016);
   }
+  if(face[@"continuation"]){
+   // 长算式按运算符折行。旋转时整行收起，数值、精度和单位均不变。
+   if(u>.12f&&u<.88f)return;
+   mark([face[@"formula"] intValue],0,.580,.117,3.90,.436,GOLD);
+   mark([face[@"continuation"] intValue],0,.078,.117,4.01,.436,GOLD);
+   mark([face[@"slot"] intValue],0,-.517,.117,3.916,.554,PAPER);
+   return;
+  }
   if(u>.21f&&u<.79f)return;
   bool formula=face[@"formula"]!=nil;
   if(formula)mark([face[@"formula"] intValue],0,.532,.117,3.82,.417,GOLD);

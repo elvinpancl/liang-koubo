@@ -8,17 +8,17 @@ import tempfile
 from pathlib import Path
 import sys
 
-# Sample selection is conditional. Publication always requires a separate instruction.
-ORDER = ("script", "cut", "captions", "overlay", "sound", "cutaways",
-         "export", "titles", "cover")
-STAGES = ORDER + ("sample", "publish")
+# Style selection is conditional. Export is the last step.
+ORDER = ("script", "cut", "captions", "overlay", "cutaways", "sound",
+         "export")
+STAGES = ORDER + ("sample",)
 
 
 def next_stage(previous):
     if previous == "sample":
         return "overlay"
-    if previous in ("cover", "publish"):
-        raise ValueError("制作已结束。投稿须有本批明确指令，不能自动推进。")
+    if previous == "export":
+        raise ValueError("成片导出是第 7 步，流程已经结束。")
     return ORDER[ORDER.index(previous) + 1]
 
 

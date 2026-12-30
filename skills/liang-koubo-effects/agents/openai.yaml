@@ -1,4 +1,4 @@
 interface:
   display_name: "liang-koubo-effects（第 4 步 · 口播抬头贴片）"
-  short_description: "制作抬头贴片、补充信息和按需导航，核对动态安全区与透明轨"
+  short_description: "按横竖画幅制作顶部或人物侧边贴片和导航，核对动态安全区与透明轨"
   default_prompt: "请使用 $liang-koubo-effects，只做抬头贴片，未定款先交样稿，已定款交贴片预览后停止。"

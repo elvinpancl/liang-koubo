@@ -104,13 +104,50 @@ class Workflow(unittest.TestCase):
         subprocess.run([sys.executable, "-B", standalone, data], check=True, capture_output=True)
 
     def test_flow(self):
-        self.assertEqual(step.ORDER, ("script","cut","captions","overlay","sound","cutaways","export","titles","cover"))
+        order = ("script","cut","captions","overlay","cutaways","sound","export")
+        self.assertEqual(step.ORDER, order)
         self.assertEqual(step.next_stage("sample"), "overlay")
+        for previous, following in zip(order, order[1:]):
+            with self.subTest(previous=previous):
+                self.assertEqual(step.next_stage(previous), following)
+                step.claim(self.folder, previous, previous)
+                with self.assertRaises(ValueError):
+                    step.claim(self.folder, previous, following)
+        self.assertEqual(step.STAGES, order + ("sample",))
+        with self.assertRaisesRegex(ValueError, "成片导出"):
+            step.next_stage("export")
+
+    def test_legacy_sound_before_cutaways(self):
+        # 旧项目的音效记录只证明领过该步，不能替代画面完成后的声音复核。
+        step.claim(self.folder, "old", "sound")
+        ledger = self.folder/"制作过程/.koubo-step.json"
+        original = ledger.read_bytes()
+        step.claim(self.folder, "old", "sound", verify=True)
+        self.assertEqual(ledger.read_bytes(), original)
+        for request, flag, stage, expected in (
+                ("visual", "--only", "cutaways", "cutaways"),
+                ("mix", "--after", "cutaways", "sound"),
+                ("video", "--after", "sound", "export")):
+            result = subprocess.run([sys.executable, "-B", TOOLS/"step.py", flag, stage],
+                                    cwd=self.folder, input=request, text=True, capture_output=True, check=True)
+            self.assertEqual(result.stdout.strip(), expected)
+            step.claim(self.folder, request, expected, verify=True)
         with self.assertRaises(ValueError):
-            step.next_stage("cover")
-        step.claim(self.folder, "one", "overlay")
-        with self.assertRaises(ValueError):
-            step.claim(self.folder, "one", "sound")
+            step.claim(self.folder, "old", "sound")
+
+    def test_music_choice_stays_in_sound(self):
+        # 风格建议、用户选曲后混音都在第 6 步，只有新一轮获准推进才导出。
+        for request, flag, stage, expected in (
+                ("style-advice", "--after", "cutaways", "sound"),
+                ("user-selected-track", "--only", "sound", "sound"),
+                ("mix-approved-continue", "--after", "sound", "export")):
+            result = subprocess.run([sys.executable, "-B", TOOLS/"step.py", flag, stage],
+                                    cwd=self.folder, input=request, text=True, capture_output=True, check=True)
+            self.assertEqual(result.stdout.strip(), expected)
+            if expected == "sound":
+                with self.assertRaisesRegex(ValueError, "本轮已锁定 sound"):
+                    step.claim(self.folder, request, "export")
+            step.claim(self.folder, request, expected, verify=True)
 
     def test_retry_and_rework(self):
         step.claim(self.folder, "a", "captions")

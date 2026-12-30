@@ -1,9 +1,11 @@
-"""第 6 步实物镜头。--media 在 macOS 编译场景，所有素材在临时目录内制造。"""
+"""第 5 步实物镜头。--media 在 macOS 编译场景，所有素材在临时目录内制造。"""
 import argparse
+from copy import deepcopy
 import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -63,8 +65,29 @@ class Project(unittest.TestCase):
 
 
 class Checks(Project):
+    def test_landscape_uses_requested_framing_without_overwriting_tuned_camera(self):
+        self.cfg.update(size=[1440,1080],aspect="4:3",zone=[.87,.96])
+        shot=make("换牌",faces=["原来","现在"],lift=.053)
+        self.cfg["shots"]=[shot]
+        for mode,wide,keep in [(None,False,True),("manual",False,True),("layout",True,True),("auto",True,False)]:
+            with self.subTest(mode=mode):
+                if mode:
+                    shot["framing"]=mode
+                _,_,cfg,settings,shots=self.build()
+                entry=shots[0]
+                self.assertEqual(settings["zone"],[.87,.96])
+                self.assertEqual(entry["lift"],.053)
+                self.assertEqual("wide" in entry,wide)
+                self.assertEqual(entry["camera"]==shot["camera"],keep)
+        self.opts.aspect="16:9"
+        with self.assertRaisesRegex(ValueError,"画幅冲突"):
+            self.build()
+
     def test_action_contracts(self):
         for shot, why in [
+            (make("连锁",links=["环"]*6),"最多 5 环.*拆成两镜"),
+            (make("拆层",layers=[{"text":"层"}]*5),"最多 4 层.*拆成两镜"),
+            (make("项目核算",stack=dict(books=6,level=2)),"最多 5 册.*拆成两镜"),
             (make("连锁",links=["先","后"],stop=0),"stop"),
             (make("连锁",links=["先","后"],stop=3),"stop"),
             (make("换牌",faces=["先","后","再来"]),"正反"),
@@ -80,6 +103,22 @@ class Checks(Project):
             self.cfg["shots"]=[shot]
             with self.subTest(why=why),self.assertRaisesRegex(ValueError,why):
                 self.build()
+
+    def test_chain_breaks_are_explicit_or_at_safe_boundaries(self):
+        self.cfg["shots"]=[make("连锁",links=["甲\n乙","AI\r\n自己猜","返工"])]
+        _,_,_,settings,shots=self.build()
+        self.assertEqual([entry["text"] for entry in settings["labels"]],["甲","乙","AI","自己猜","返工"])
+        self.assertEqual(shots[0]["lowerSlots"],[1,3,-1])
+        for invalid in ("\n需求","需求\n ","需求\n没\n讲清","需求\r没讲清"):
+            self.cfg["shots"][0]["links"][1]=invalid
+            with self.subTest(invalid=invalid),self.assertRaisesRegex(ValueError,"第 2 环.*换行"):
+                self.build()
+        for text in ("AI 自己猜","AI自己猜"):
+            self.assertEqual(plan.safe_break(text),("AI","自己猜"))
+        self.assertEqual(plan.safe_break("客户 信以为真"),("客户","信以为真"))
+        self.assertEqual(plan.safe_break("使用AI"),("使用","AI"))
+        for text in ("需求没讲清","客户信以为真","123万元","GPT-6"):
+            self.assertIsNone(plan.safe_break(text))
 
     def test_numbers(self):
         labels = []
@@ -106,6 +145,9 @@ class Checks(Project):
         self.opts.plan = None
         self.opts.timing = dump(self.base/"帧表.json",json.loads(result))
         self.assertEqual(self.build()[-1][0]["cues"],data["cues"])
+        self.opts.timing = dump(self.opts.timing,dict(json.loads(result),zone=[.84,.95]))
+        with self.assertRaisesRegex(ValueError,"字幕带"):
+            self.build()
         self.opts.timing = dump(self.opts.timing,dict(json.loads(result),fps="30"))
         with self.assertRaisesRegex(ValueError,"帧率"):
             self.build()
@@ -304,6 +346,293 @@ class Movies(Project):
         self.assertEqual(plan.probe(self.base/"拼图.jpg")[0]["height"],3*640)
         self.assertFalse(list(self.base.glob("*.mp4")))
 
+    def test_landscape_camera_and_caption_clearance(self):
+        self.opts.silent=True
+        self.cfg.pop("audio")
+        shot=make("翻牌",account=account(),framing="auto")
+        self.cfg.update(shots=[shot],zone=[.84,.95],lift=.06)
+        for w in (640,480):
+            with self.subTest(width=w):
+                self.cfg["size"]=[w,360]
+                self.cfg["aspect"]="16:9" if w==640 else "4:3"
+                folder=self.base/str(w)
+                self.opts.out_dir=folder
+                self.opts.report=self.base/f"{w}.tsv"
+                self.execute()
+                movie=plan.probe(folder/"成片.mp4")[0]
+                panel=plan.probe(folder/"拼图.jpg")[0]
+                self.assertEqual((movie["width"],movie["height"]),(w,360))
+                self.assertEqual((panel["width"],panel["height"]),(w,3*360))
+                self.assertEqual(len(self.lines()),16)
+                self.assertTrue(all(float(row[2])<=.84 and row[3]=="0" for row in self.lines()))
+                self.assertIn("25%",self.lines()[0][-1])
+                self.assertIn("75%",self.lines()[-1][-1])
+                self.assertTrue(all(float(g.split(",")[1])>=16 and ",ok,1," in g
+                                    for row in self.lines() for g in row[4:]))
+
+    def check_framing(self,source,aspect,*,safe=False):
+        self.opts.file=source
+        self.opts.aspect=aspect
+        self.opts.report=self.base/(source.stem+aspect.replace(":","")+".tsv")
+        self.opts.check=True
+        _,_,_,settings,shots=plan.compile_plan(self.opts)
+        self.assertEqual(plan.aspect_of(settings["size"]),aspect)
+        if aspect!="9:16":
+            self.assertEqual(settings["size"],list(plan.SIZES[aspect]))
+        log=io.StringIO()
+        with contextlib.redirect_stdout(log):
+            render.render(self.opts)
+        rows=self.lines()
+        self.assertNotIn("落定时有实物出画",log.getvalue())
+        self.assertEqual(len(rows),sum(s["length"] for s in shots))
+        lengths={}
+        for s in shots:
+            name=s["id"]
+            lengths[name]=s["length"]
+            self.assertEqual(s.get("wide","9:16"),aspect)
+            frames=[r for r in rows if r[0]==name]
+            self.assertEqual([int(r[1]) for r in frames],list(range(s["length"])))
+            sizes=[]
+            for row in frames:
+                self.assertLessEqual(float(row[2]),settings["zone"][0])
+                self.assertEqual(row[3],"0")
+                for field in row[4:]:
+                    idx,px,_,_,why,show,_,text=field.split(",",7)
+                    if show=="1":
+                        self.assertGreaterEqual(float(px),16,text)
+                    if settings["labels"][int(idx)].get("required"):
+                        self.assertEqual((why,show),("ok","1"),(name,row[1],text))
+                        sizes.append(float(px))
+            self.assertTrue(sizes,name)
+            result=re.search(rf'{name} 落定帧 {s["length"]-1}，主体占字幕带以上 ([\d.]+)%，'
+                             r'左留 ([\d.]+)%、右留 ([\d.]+)%，'
+                             r'上下 ([\d.]+)%～([\d.]+)%，必读字最小 ([\d.]+) px',log.getvalue())
+            self.assertIsNotNone(result,log.getvalue())
+            height,left,right,top,bottom,smallest=map(float,result.groups())
+            if safe:
+                self.assertGreaterEqual(min(left,right),4,(name,left,right))
+            self.assertTrue(0<=top<bottom<=settings["zone"][0]*100,(name,top,bottom))
+            if aspect!="9:16":
+                self.assertTrue(60<=height<=80,(name,height))
+                self.assertGreaterEqual(bottom,70,(name,top,bottom))
+            self.assertAlmostEqual(smallest,min(sizes),delta=.006)
+        return lengths
+
+    def test_landscape_nine_actions_every_frame(self):
+        for aspect in ("4:3","16:9"):
+            with self.subTest(aspect=aspect):
+                lengths={}
+                for name in ("动作","样例","征收环节","项目核算"):
+                    lengths.update(self.check_framing(HOME/(name+".json"),aspect))
+                self.assertEqual(lengths,dict(count=90,compare=90,team=360,archive=558,move=613,
+                                              layers=132,chain=96,turn=90,bill=504))
+
+    def test_change_chain_and_layer_counts_every_frame(self):
+        data=plan.read(HOME/"动作.json")
+        shots={s["id"]:s for s in data["shots"]}
+        data["shots"]=[]
+        for n,words in enumerate((["没人管","丢单了"],shots["chain"]["links"],
+                                  ["没写清","AI 猜","客户信了","返工"],
+                                  ["没写清","AI 猜","客户信了","返工","赔钱"]),2):
+            s=dict(shots["chain"],id=f"chain{n}",links=words)
+            s.pop("camera")
+            data["shots"].append(s)
+        for n in (2,3,4):
+            layers=shots["layers"]["layers"]
+            s=dict(shots["layers"],id=f"layers{n}",layers=(layers+layers[:1])[:n])
+            s.pop("camera")
+            data["shots"].append(s)
+        for aspect in ("9:16","4:3","16:9"):
+            with self.subTest(aspect=aspect):
+                self.check_framing(dump(self.base/"换内容.json",data),aspect,safe=True)
+        # 只改条数而保留原机位，口播帧表较短，字幕带按竖屏主轨预留。
+        s=dict(shots["layers"],layers=data["shots"][-1]["layers"],length=66,
+               cues=[dict(show=7,done=25),dict(show=41,done=57)],stills=[3,33,60])
+        data.update(zone=[.60,.90],size=[1080,1920],shots=[s])
+        self.check_framing(dump(self.base/"提前合回.json",data),"9:16",safe=True)
+
+    def test_dense_chain_and_partial_stop(self):
+        data=plan.read(HOME/"动作.json")
+        s=next(s for s in data["shots"] if s["id"]=="chain")
+        s["links"]=["确认\n需求","分派\n任务","收集\n结果","交叉\n核对","复盘\n改进"]
+        longer=["提需求\n没讲清","问模型\n靠猜测","拿结果\n就执行","交付后\n才发现","全团队\n忙返工"]
+        data["shots"]=[s,dict(s,id="stop",stop=2),dict(s,id="long",links=longer),
+                       dict(s,id="short",links=longer[:2])]
+        for aspect in ("9:16","4:3","16:9"):
+            with self.subTest(aspect=aspect):
+                self.check_framing(dump(self.base/"中断.json",data),aspect,safe=True)
+
+    def test_chain_respects_marked_phrases_in_every_frame(self):
+        data=plan.read(HOME/"动作.json")
+        s=next(s for s in data["shots"] if s["id"]=="chain")
+        s["links"]=["需求\n没讲清","AI\n自己猜","客户\n信以为真","全部返工"]
+        data["shots"]=[s]
+        for aspect in ("9:16","4:3","16:9"):
+            with self.subTest(aspect=aspect):
+                self.check_framing(dump(self.base/"手标.json",data),aspect,safe=True)
+                for row in self.lines():
+                    ink={json.loads(field.split(",",7)[7]):float(field.split(",")[1]) for field in row[4:]}
+                    self.assertEqual(set(ink),{"需求","没讲清","AI","自己猜","客户","信以为真","全部返工"})
+                    for top,bottom in (("需求","没讲清"),("AI","自己猜"),("客户","信以为真")):
+                        # 铭牌在透视平面上，上下两行在短边 360 的预览里相差不到一像素。
+                        self.assertLess(abs(ink[top]-ink[bottom]),1)
+
+    def test_chain_flags_unmarked_words_before_export(self):
+        self.cfg=plan.read(HOME/"动作.json")
+        s=next(s for s in self.cfg["shots"] if s["id"]=="chain")
+        self.cfg["shots"]=[s]
+        s["links"]=["需求没讲清","AI 自己猜","客户信以为真","全部返工"]
+        for aspect,mode in (("9:16","check"),("4:3","board"),("4:3","silent")):
+            self.opts.aspect=aspect
+            self.opts.check,self.opts.board,self.opts.silent=mode=="check",mode=="board",mode=="silent"
+            with self.subTest(aspect=aspect,mode=mode),self.assertRaises(ValueError) as err:
+                self.execute()
+            message=str(err.exception)
+            for item in ("第 1 环「需求没讲清」","第 3 环「客户信以为真」",r"需求\n没讲清","改短"):
+                self.assertIn(item,message)
+            self.assertNotIn("第 2 环",message)
+            self.assertFalse(self.opts.report.exists())
+            self.assertFalse(list(self.base.glob("*.mp4"))+list(self.base.glob("*.jpg")))
+        self.opts.silent=False
+        self.check_framing(dump(self.base/"宽屏.json",self.cfg),"16:9",safe=True)
+        self.assertEqual(len(self.lines()[0][4:]),4)
+
+    def test_chain_tries_single_line_before_safe_break(self):
+        self.cfg=plan.read(HOME/"动作.json")
+        s=next(s for s in self.cfg["shots"] if s["id"]=="chain")
+        self.cfg["shots"]=[dict(s,id=f"case{i}",links=["确认需求",word,"致电客户","全部返工"])
+                           for i,word in enumerate(("AI 自己猜","AI自己猜","自己 猜测"))]
+        self.cfg["shots"].append(dict(s,id="fits",links=["AI 猜","写错"]))
+        self.opts.check=True
+        self.execute()
+        rows={r[0]:{json.loads(f.split(",",7)[7]) for f in r[4:]} for r in self.lines()}
+        for name in ("case0","case1"):
+            self.assertEqual(rows[name],{"确认需求","AI","自己猜","致电客户","全部返工"})
+        self.assertEqual(rows["case2"],{"确认需求","自己","猜测","致电客户","全部返工"})
+        self.assertIn("AI 猜",rows["fits"])
+
+    def test_chain_identifies_overlong_marked_row(self):
+        self.cfg=plan.read(HOME/"动作.json")
+        s=next(s for s in self.cfg["shots"] if s["id"]=="chain")
+        self.cfg["shots"]=[s]
+        s["links"]=["需求\r\n所以全部重新返工了","自己猜","客户","返工"]
+        self.opts.aspect="9:16"
+        self.opts.check=True
+        with self.assertRaisesRegex(ValueError,"第 1 环「需求／所以全部重新返工了」.*调整断点或改短") as err:
+            self.execute()
+        self.assertNotIn("第 2 环",str(err.exception))
+
+    def test_compare_items_and_long_amounts(self):
+        data=plan.read(HOME/"动作.json")
+        count,pair=data["shots"][:2]
+        data["shots"]=[]
+        for n in (2,6):
+            s=dict(deepcopy(pair),id=f"compare{n}")
+            for items in s["compare"].values():
+                del items[n:]
+                items.extend(props("papers",x=(i-3)*1.25,count=14) for i in range(4,n))
+            data["shots"].append(s)
+        for n in (6,12):
+            value=account("difference",[["1"*n,"3"*n],["7"*n,"9"*n]])
+            data["shots"].append(dict(count,id=f"count{n}",account=dict(value,unit="元")))
+        for aspect in ("9:16","4:3","16:9"):
+            with self.subTest(aspect=aspect):
+                self.check_framing(dump(self.base/"数量.json",data),aspect,safe=True)
+                self.assertTrue(any("222222222222元" in r[-1] for r in self.lines() if r[0]=="count12"))
+
+    def test_two_books_keep_the_gauge_and_result(self):
+        data=plan.read(HOME/"项目核算.json")
+        s,=data["shots"]
+        s.update(stack=dict(books=2,level=1),cues=s["cues"][:2]+s["cues"][-4:])
+        data["labels"]=data["labels"][:2]+data["labels"][-3:]
+        for aspect in ("9:16","4:3","16:9"):
+            with self.subTest(aspect=aspect):
+                self.check_framing(dump(self.base/"两册.json",data),aspect,safe=True)
+                # 两根长立柱本来就能撑满画高，另查横梁上方的结算字是否随账册放大。
+                result=[float(field.split(",")[1]) for row in self.lines() for field in row[4:] if "亏" in field]
+                self.assertGreaterEqual(min(result),24)
+
+    def test_settled_prop_must_fit_even_without_text(self):
+        self.opts.report=None
+        shot=make(props=[props("stamp",x=1.45)],space_reason="留出讲解位置",settle=14)
+        shot["camera"]=[[0,[0,.6,0],0,10,18,3.8]]
+        self.cfg.update(shots=[shot],zone=[.84,.96])
+        for w,h in ((360,640),(480,360),(640,360)):
+            self.cfg.update(size=[w,h])
+            for board in (True,False):
+                self.opts.board,self.opts.check=board,not board
+                with self.subTest(size=(w,h),board=board),self.assertRaisesRegex(ValueError,"出画.*edge_reason"):
+                    self.execute()
+                self.assertFalse((self.base/"拼图.jpg").exists())
+            shot["edge_reason"]=" "
+            with self.assertRaisesRegex(ValueError,"特意贴边"):
+                self.build()
+            shot["edge_reason"]="只展示印章左侧的压纹"
+            self.execute()
+            shot.pop("edge_reason")
+
+    def test_close_up_does_not_waive_required_type(self):
+        self.cfg=plan.read(HOME/"动作.json")
+        s=next(s for s in self.cfg["shots"] if s["id"]=="chain")
+        self.cfg["shots"]=[s]
+        self.opts.report=None
+        self.opts.check=True
+        self.opts.aspect="16:9"
+        s.update(links=["没写清","AI 猜","客户信了","返工"],framing="layout",
+                 camera=plan.read(HOME/"横屏取景.json")["chain"]["16:9"])
+        with self.assertRaisesRegex(ValueError,"留边不足 4%"):
+            self.execute()
+        s["edge_reason"]="特写倒牌相接的位置"
+        self.execute()
+        s["links"].append("赔钱")
+        with self.assertRaisesRegex(ValueError,"必读字.*最多 5 环.*拆成两镜"):
+            self.execute()
+
+    def test_landscape_screen_and_paper_every_frame(self):
+        data=plan.read(HOME/"贴图.json")
+        for s in data["shots"]:
+            m=s["media"][0]
+            m["redacted"]=True
+            subprocess.run(plan.FF+["-f","lavfi","-i","color=white:s=960x540:r=30",
+                                    "-frames:v","90" if m["kind"]=="video" else "1",self.base/m["file"]],check=True)
+        for aspect in ("4:3","16:9"):
+            with self.subTest(aspect=aspect):
+                self.assertEqual(self.check_framing(dump(self.base/"贴图.json",data),aspect),
+                                 dict(monitor=90,line=90))
+        data["shots"]=data["shots"][1:]
+        data["shots"][0]["media"][0]["file"]="竖稿.png"
+        subprocess.run(plan.FF+["-f","lavfi","-i","color=white:s=960x1440",
+                                "-frames:v","1",self.base/"竖稿.png"],check=True)
+        for aspect in ("4:3","16:9"):
+            with self.subTest(portrait=aspect):
+                self.assertEqual(self.check_framing(dump(self.base/"竖稿.json",data),aspect),dict(line=90))
+
+    def test_small_subject_board_check_and_deliberate_space(self):
+        shot=self.cfg["shots"][0]
+        shot.update(camera=[[0,[0,1,0],0,17,25,20]],settle=14)
+        self.cfg.update(size=[480,360],zone=[.84,.97])
+        self.opts.board=True
+        dump(self.opts.file,self.cfg)
+        log=io.StringIO()
+        with contextlib.redirect_stdout(log):
+            render.render(self.opts)
+        self.assertIn("落定帧 14",log.getvalue())
+        self.assertIn("主体太小",log.getvalue())
+        self.assertEqual(plan.probe(self.base/"拼图.jpg")[0]["height"],4*360)
+        self.opts.board=False
+        self.opts.check=True
+        self.opts.report=None
+        with self.assertRaisesRegex(ValueError,"需重排"):
+            self.execute()
+        shot["space_reason"]=" "
+        with self.assertRaisesRegex(ValueError,"特意留空"):
+            self.build()
+        shot["space_reason"]="给一旁的真人演示留出位置"
+        self.execute()
+        self.cfg["zone"]=[.2,.72]
+        with self.assertRaisesRegex(ValueError,"需重排"):
+            self.execute()
+
     def test_action_guide_all_frames(self):
         self.cfg=plan.read(HOME/"动作.json")
         self.opts.check=True
@@ -360,7 +689,7 @@ class Movies(Project):
 
     def test_chain_stop_holds_last_upright(self):
         first=make("连锁",links=["没交代","答错","投诉"],stop=2)
-        first.update(camera=[[0,[0,1.94,0],0,16,22,9.38]])
+        first.update(camera=[[0,[0,1.94,0],0,16,22,9.45]])
         self.cfg["shots"]=[first,dict(first,stop=3,id="B")]
         self.opts.silent=True
         self.execute()
@@ -430,7 +759,7 @@ class Movies(Project):
 
     def test_follow_moving_prop(self):
         moving=props("stamp",track=True,moves=[dict(cue=0,to=[1.4,.3,.52])])
-        p=make(props=[moving,props("papers",x=-1.38)])
+        p=make(props=[moving,props("papers",x=-1.38)],edge_reason="跟拍印章，左边静止的纸堆随运镜离开画面")
         p["camera"]=[[0,[0,.6,0],0,16,12,4.42],[.75,[0,.6,0],7,18,13,4.32]]
         self.cfg["shots"]=[p]
         self.execute()

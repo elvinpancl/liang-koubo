@@ -66,6 +66,61 @@ class Motion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"时间"):
             motion.words_for(self.plan,self.base)
 
+    def test_landscape_areas(self):
+        self.plan.update(size=[320,180],zone=[.85,.95],aspect="16:9")
+        self.p.pop("heads")
+        self.p["safe"]={1:[.60,.10,.35,.8],20:[.65,.15,.30,.8],39:[.60,.10,.30,.8]}
+        _,zones=layers.validate(self.plan,self.base)
+        self.assertEqual(zones["demo"],(27,153,208,288))
+        self.assertEqual(motion.timing(self.plan,self.p,self.base)["zone"],[.85,.95])
+        with self.assertRaises(ValueError):
+            layers.validate(dict(self.plan,aspect="4:3"),self.base)
+        self.p["safe"][20]=[0,.1,.15,.6]
+        with self.assertRaisesRegex(ValueError,"安全宽度"):
+            layers.validate(self.plan,self.base)
+        self.p["safe"].pop(20)
+        with self.assertRaisesRegex(ValueError,"首中末"):
+            layers.validate(self.plan,self.base)
+        stream=dict(width=320,height=180)
+        self.assertTrue(layers.canvas_matches(stream,[320,180]))
+        self.assertFalse(layers.canvas_matches(dict(stream,tags={"rotate":"90"}),[320,180]))
+        self.assertFalse(layers.canvas_matches(dict(stream,sample_aspect_ratio="4:3"),[320,180]))
+
+    def test_landscape_type(self):
+        tool=ROOT/"skills/liang-koubo-effects/scripts/check_type.py"
+        for width in ("1920","1440"):
+            cmd=[sys.executable,"-B",tool,"--width",width,"--height","1080","--body","48","--key","60"]
+            self.assertIn("16.00 px",subprocess.check_output(cmd,text=True))
+            self.assertEqual(subprocess.run(cmd+["--preview","360"],capture_output=True).returncode,1)
+
+    @unittest.skipUnless(MEDIA,"需 Pillow 和 FFmpeg")
+    def test_side_sticker_pixels_and_caption_band(self):
+        from PIL import Image
+        self.plan.update(size=[240,180],zone=[.85,.95])
+        self.p.pop("heads")
+        self.p["safe"]={i:[.5,.1,.4,.6] for i in (1,20,39)}
+        box=layers.validate(self.plan,self.base)[1]["demo"]
+        self.assertEqual(box,(18,126,120,216))
+        cues=motion.resolve(self.plan,self.p,self.words)
+        def position(x):
+            for key in ("art","stroke"):
+                im=Image.new("RGBA",(240,180))
+                im.paste("red",(x,45,x+20,60))
+                im.save(self.base/cues[0][key])
+        path=self.base/cues[0]["art"]
+        position(120)
+        self.assertTrue(next(layers.segment(self.plan,self.p,box,path)))
+        self.assertTrue(motion.Shot(self.plan,self.p,box,self.base,cues).frame(6).getbbox())
+        position(119)
+        with self.assertRaisesRegex(ValueError,"左右边缘"):
+            next(layers.segment(self.plan,self.p,box,path))
+        with self.assertRaisesRegex(ValueError,"安全区"):
+            motion.Shot(self.plan,self.p,box,self.base,cues).frame(6)
+        self.screenshot()
+        self.plan.update(size=[180,320],zone=[.66,.8])
+        with self.assertRaisesRegex(ValueError,"字幕带"):
+            motion.resolve(self.plan,self.p,self.words)
+
     def test_external_timing(self):
         del self.p["recipe"]
         for cue in self.cues:
