@@ -2,14 +2,13 @@
 import argparse
 from fractions import Fraction
 import math
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from layers import FF, need, probe, read, canvas_matches
+from layers import FF, need, probe, read, canvas_matches, save_new
 
 
 def preview(plan_path,key,source,out,context):
@@ -60,7 +59,7 @@ def preview(plan_path,key,source,out,context):
              and abs(float(s["duration"])-(hi-lo))<.05, "试看音画长度异常")
         need(read(plan_path)==plan, "方案已变动")
         subprocess.run(verify,check=True,stdout=subprocess.DEVNULL)
-        os.link(target,out)
+        save_new(target,out)
     print(f"单镜模拟，主轨 [{start},{end})，本镜 [{a},{b})。全屏画面会覆盖主轨中已有的字，另查剪映实际层序。")
 
 

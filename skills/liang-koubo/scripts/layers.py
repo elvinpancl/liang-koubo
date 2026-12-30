@@ -1,5 +1,6 @@
 """Local, frame-indexed visual segments. Never write into a draft or overwrite an asset."""
 import argparse
+import errno
 from fractions import Fraction
 import hashlib
 import json
@@ -26,6 +27,28 @@ if not PROBE:
 def need(test, message):
     if not test:
         raise ValueError(message)
+
+
+def save_new(source, destination):
+    """Keep exclusive creation on removable media that do not implement hard links."""
+    try:
+        os.link(source, destination)
+        return
+    except OSError as exc:
+        if exc.errno not in {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS}:
+            raise
+    target = Path(destination)
+    with Path(source).open("rb") as src, target.open("xb") as dst:
+        created = os.fstat(dst.fileno())
+        try:
+            shutil.copyfileobj(src, dst, 1024 * 1024)
+            dst.flush()
+            os.fsync(dst.fileno())
+            need(dst.tell() == os.fstat(src.fileno()).st_size, "输出文件未写完")
+        except BaseException:
+            if target.exists() and os.path.samestat(created, target.lstat()):
+                target.unlink()
+            raise
 
 
 def digest(path):
@@ -235,7 +258,7 @@ def encode(path, plan, source, count):
                 actual.update(block)
             need(proc.wait() == 0, f"{backend} 透明轨解码失败")
         need(expected.digest() == actual.digest(), "全片透明度回读不一致")
-        os.link(movie, path)
+        save_new(movie, path)
 
 
 def segment(plan, part, zone, asset):

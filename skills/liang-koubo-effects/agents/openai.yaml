@@ -1,4 +1,4 @@
 interface:
   display_name: "第 4 步 · 花字"
-  short_description: "按横竖画幅制作顶部或人物侧边贴片和导航，核对动态安全区与透明轨"
-  default_prompt: "请使用 $liang-koubo-effects，只做抬头贴片，未定款先交样稿，已定款交贴片预览后停止。"
+  short_description: "用同一段让用户选花字，定款后做贴片、章节导航或顶部细进度条"
+  default_prompt: "请使用 $liang-koubo-effects。未定花字风格时只给我看同段多款样片，等我选。已定款按实际画幅制作，保留音轨和手调。只加进度条或局部返修按指定范围做。"

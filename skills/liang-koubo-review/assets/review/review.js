@@ -93,7 +93,7 @@ function timecode(n,c=clip){
 const stamp=us=>timecode(us>=duration?last+1:findFrame(us));
 const isInt=Number.isInteger;
 const copy = obj=> JSON.parse(JSON.stringify(obj));
-const defaultKind = ({cut:"剪点",captions:"字幕",sample:"贴片",overlay:"贴片",cutaways:"空镜",sound:"人声"})[root.stage] || "画面";
+const defaultKind = ({cut:"剪点",captions:"字幕",sample:"贴片","cutaway-sample":"空镜",overlay:"贴片",cutaways:"空镜",sound:"人声"})[root.stage] || "画面";
 const blank=()=>({text:"",kind:defaultKind,shapes:[],frame:null,a:null,b:null,range:false,edit:null});
 let notes=[], numbers=new Map(), drafts={}, positions={}, seq=0, selected=null, which=0, clip, d, t, last, duration, frame=0, ready=false;
 let mode="pointer", ink=0, marksOn=true, tab="notes", sortByTime=true, filter="all", zoom=1, panX=0,panY=0;
@@ -104,7 +104,11 @@ const perClip=()=>notes.filter(n=>n.clip===clip.id);
 const hasDraft=x=>!!(x && (x.text.trim()||x.shapes.length||x.edit));
 const anchor=()=>d.frame ?? frame;
 const mediaIds=root.clips.map(c=>c.sha256);
-const pack=()=>({schema:root.schema,review:root.id,stage:root.stage,media:mediaIds,notes});
+const isSample=v=>["sample","cutaway-sample"].includes(v.stage)&&v.clips.length>=2&&v.clips.every(c=>c.styleCode);
+const sampling=isSample(root);
+let styleChoice=null;
+const snapshotOf=(rows,choice)=>JSON.stringify([rows,choice??null]);
+const pack=()=>({schema:root.schema,review:root.id,stage:root.stage,media:mediaIds,notes,...(sampling?{styleChoice}:{})});
 // Keep browser keys stable for pinned drafts and edits. Only public labels are renumbered.
 const timeOrder=(a,b)=>a.clip-b.clip||a.a-b.a||a.frame-b.frame;
 const numbering=rows=>new Map(rows.slice().sort(timeOrder).map((n,i)=>[n.id,i+1]));
@@ -118,6 +122,8 @@ function validShapes(shapes) {
 function check(doc,version=root) {
   if(doc?.schema!==root.schema || doc.review!==version.id || doc.stage!==version.stage ||
      JSON.stringify(doc.media)!==JSON.stringify(version.clips.map(c=>c.sha256))) throw Error("视频或审片版本不同，未导入");
+  if(doc.styleChoice!=null&&(!isSample(version)||!isInt(doc.styleChoice)||!version.clips[doc.styleChoice-1]))
+    throw Error("选款与本版样片不符，未导入");
   const ids=new Set();
   if(!Array.isArray(doc.notes)||doc.notes.length>3000) throw Error("批注格式不正确");
   for(const n of doc.notes) {
@@ -146,7 +152,8 @@ function restore() {
     if(resumeKey){
       const doc=JSON.parse(resumeKey);check(doc);
       notes=doc.notes;seq=Number.isSafeInteger(doc.seq)?doc.seq:0;resetSequence();
-      if(doc.exportConfirmed)confirmedExport=JSON.stringify(notes);
+      styleChoice=doc.styleChoice??null;
+      if(doc.exportConfirmed)confirmedExport=snapshotOf(notes,styleChoice);
       which=clamp(isInt(doc.which)?doc.which:0,0,root.clips.length-1);
       positions=doc.positions||{};
       for(const c of root.clips){
@@ -167,7 +174,7 @@ function save(){
       broken=true;syncState(false);toast("另一个窗口已修改此页。当前批注请单独导出，避免覆盖。");return;
     }
     const raw=JSON.stringify({...pack(),seq,which,drafts,positions,savedAt:Date.now(),
-      exportConfirmed:confirmedExport!==null&&confirmedExport===JSON.stringify(notes)});
+      exportConfirmed:confirmedExport!==null&&confirmedExport===snapshotOf(notes,styleChoice)});
     localStorage.setItem(storageKey,raw); resumeKey=raw;syncState(true);
   }catch {syncState(false);}
 }
@@ -178,6 +185,37 @@ $("stage").textContent=root.stageName;
 document.title=root.title+" · 审核工作台";
 root.categories.forEach(k=>$("category").add(new Option(k,k)));
 root.clips.forEach(c=>$("clips").add(new Option(c.name,c.id)));
+// Only the separate "选用" action records a choice. Comparing alternatives keeps the frame.
+function showStyles(){
+  if(!sampling)return;
+  const chosen=root.clips[styleChoice-1],current=styleChoice===clip.id;
+  for(const [i,b] of [...$("styleTabs").children].entries()){
+    b.setAttribute("aria-pressed",String(i===which));
+    b.classList.toggle("picked",i+1===styleChoice);
+  }
+  $("styleState").textContent=chosen?"已选 "+chosen.styleCode+" 款":"同帧对比";
+  $("chooseStyle").textContent=current?"取消选择":(chosen?"改选 ":"选用 ")+clip.styleCode+" 款";
+  $("chooseStyle").setAttribute("aria-pressed",String(current));
+}
+if(sampling){
+  $("clipBar").classList.add("sampling");
+  $("styleBar").hidden=false;
+  root.clips.forEach((c,i)=>{
+    const b=button("预览 "+c.styleCode+" 款 · "+c.name,null,()=>{
+      if(i===which)return;
+      loadClip(i,frame);
+    },"styleTab");
+    b.append(el("b","",c.styleCode),el("span","",c.name));
+    $("styleTabs").append(b);
+  });
+  $("chooseStyle").onclick=()=>{
+    if(!ready)return;
+    v.pause();
+    styleChoice=styleChoice===clip.id?null:clip.id;
+    showStyles();save();
+    toast(styleChoice?"已选 "+clip.styleCode+" 款。点「导出给 AI」或直接在对话里说选哪款。":"已取消选款");
+  };
+}
 function count(){
   $("total").textContent=notes.length||"";
   $("count").textContent=perClip().length;
@@ -191,13 +229,87 @@ function findFrame(us) {
   while(a+1<b){const m=(a+b)>>1;if(t[m]<=us)a=m;else b=m;}
   return Math.min(last,a);
 }
-function loopOff(){ loop=null; $("loop").classList.remove("active"); $("loop").setAttribute("aria-pressed","false"); }
+// One continuous preview per overlapping context window. Actual display times, not a rounded fps.
+let reviewRun=null;
+function stopRun(){
+  if(!reviewRun)return;
+  reviewRun=null;runButtons();
+}
+function runButtons(){
+  const box=$("locations");
+  box.replaceChildren();
+  if(reviewRun){
+    box.append(button("停止串看", "pause",()=>{v.pause();stopRun();},"run active","停止回看"),
+               el("span","",reviewRun.name));
+    return;
+  }
+  if(!$("shotNav")){
+    const counts=new Map();
+    for(const c of clip.cues)if(c.layer)counts.set(c.layer,(counts.get(c.layer)||0)+1);
+    for(const [layer,count] of counts){
+      const name=layer==="贴片"?"花字与贴片":layer;
+      box.append(button("按时间串看全部"+name+"，含切点前后各一秒","play",
+        ()=>playParts(clip.cues.filter(c=>c.layer===layer),name),"run","串看"+name+" "+count));
+    }
+  }
+  if(!box.childElementCount)box.textContent="仅供定位，点击回看";
+}
+function playParts(parts,name){
+  if(!ready||!parts.length)return;
+  stopPreview();loopOff();
+  const windows=[];
+  for(const c of parts){
+    const a=findFrame(t[c.frame]-1000000), b=findFrame(c.end+999999)+1;
+    const prev=windows.at(-1);
+    if(prev && prev.b>=a)prev.b=Math.max(prev.b,b);
+    else windows.push({a,b});
+  }
+  reviewRun={windows,name};
+  runButtons();seek(windows[0].a,false);startPlaying();
+}
+function advanceRun(us){
+  if(!reviewRun||us<t[reviewRun.windows[0].b])return false;
+  const {windows}=reviewRun, end=windows.shift().b;
+  if(windows.length)seek(windows[0].a,false);
+  else seek(end-1);
+  return true;
+}
+function cueTools(c,line,top,query){
+  if($("shotNav")&&c.layer)return;
+  const jumpTo=(n,title,text,cls="goFrame")=>button(title+" · "+timecode(n),null,()=>seek(n),cls,text);
+  if(c.layer){
+    top.querySelector(".label").textContent=c.layer;
+    top.insertBefore(button("连看这一段和前后各一秒","play",()=>playParts([c],"本段衔接"),"run","看衔接"),top.querySelector(".spacer"));
+  }
+  if(c.type==="配乐"||c.type==="音效"){
+    const links=el("div","soundLinks");
+    if(isInt(c.action))links.append(jumpTo(c.action,"画面动作","动作 "+timecode(c.action)));
+    if(c.until>c.frame+1)links.append(jumpTo(c.until-1,"声音末帧","末帧 "+timecode(c.until-1)));
+    if(links.childElementCount)line.append(links);
+  }
+  if(!c.actions?.length&&!isInt(c.dense)&&!c.detail)return;
+  const detail=el("details","actions");
+  detail.onclick=e=>e.stopPropagation();
+  const title=el("summary","",c.actions?.length?c.actions.length+" 个动作":"画面说明");
+  if(isInt(c.dense))title.append(jumpTo(c.dense,"最密帧","最密帧"));
+  detail.append(title);
+  if(c.detail)detail.append(el("p","",c.detail));
+  for(const a of c.actions||[]){
+    const row=el("div","actionRow");
+    row.append(el("span","",a.label),jumpTo(a.show,"动作出场","出场","goFrame showAt"),
+               jumpTo(a.done,"动作落定","落定","goFrame doneAt"));
+    detail.append(row);
+  }
+  detail.open=!!query&&!c.label.toLowerCase().includes(query);
+  line.append(detail);
+}
+function loopOff(){ stopRun();loop=null; $("loop").classList.remove("active"); $("loop").setAttribute("aria-pressed","false"); }
 function showError(message){$("error").hidden=!message; $("error").textContent=message;}
 function playState(){
   $("play").replaceChildren(icon(v.paused?"play":"pause"));
   $("play").setAttribute("aria-pressed",String(!v.paused));
 }
-function loadClip(index){
+function loadClip(index,compareFrame){
   if(clip){v.pause();save();}
   stopPreview();
   if(preview.hasAttribute("src")){preview.removeAttribute("src");preview.load();}
@@ -208,7 +320,7 @@ function loadClip(index){
   drawing=null;dragging=null;pendingScrub=null;zoom=1;panX=panY=0;marksOn=true;
   setMarks(true);
   $("clips").value=clip.id;$("num").textContent=pad(index+1)+" / "+pad(root.clips.length);
-  $("clipName").textContent=clip.name;
+  $("clipName").textContent=clip.name;showStyles();
   $("prevClip").disabled=index===0;$("nextClip").disabled=index===root.clips.length-1;
   const [w,h]=clip.size, [fnum,fden=1]=clip.fps.split("/").map(Number);
   const aspect = [[9,16],[16,9],[4,3]].find(([x,y])=>Math.abs(w/h-x/y)<.008);
@@ -217,6 +329,7 @@ function loadClip(index){
   $("timeHelp").textContent=(clip.variable?"末段为这一秒内从 0 开始的实际帧序号。":
     "末段从 00 到 "+pad(rate(clip)-1)+"。")+"也支持分秒（01:12.500）、总秒数（72.5）或帧号（#120）。";
   $("markCount").textContent=clip.cues.length||"";
+  runButtons();
   cueEdges=clip.cues.flatMap(c=>[t[c.frame], c.end-(c.type==="字幕"?500:0)]).sort((a,b)=>a-b);
   $("frameBase").textContent=clip.offset!==undefined?"主轨起点 "+timecode(clip.offset):"悬停预览 · 点击或拖动定位";
   $("track").setAttribute("aria-valuemax",last);
@@ -237,7 +350,7 @@ function loadClip(index){
     if(matchMedia("(any-hover: hover)").matches)preview.src=clip.src;
     v.playbackRate=Number($("speed").value);
     const saved=positions[clip.id];
-    seek(d.frame ?? (isInt(saved)?saved:0));
+    seek(compareFrame ?? d.frame ?? (isInt(saved)?saved:0));
     form();save();
   };
   v.src=clip.src;
@@ -272,6 +385,7 @@ function seek(n, pause=true){
 function step(delta){seek(frame+delta);}
 function update(nowUs){
   if(!ready || v.seeking || v.paused)return;
+  if(advanceRun(nowUs))return;
   if(loop && nowUs>=t[loop.b]){seek(loop.a,false);return;}
   const n=findFrame(nowUs);
   if(n!==frame)renderFrame(n);
@@ -291,7 +405,7 @@ function frames(_,meta){
 }
 function startPlaying(){
   if(!ready)return;
-  if(frame===last&&!loop)seek(0,false);
+  if(frame===last&&!loop&&!reviewRun)seek(0,false);
   v.play().catch(e=>{if(e.name!=="AbortError")toast("请检查本机视频播放权限和编码");});
 }
 function togglePlay(){
@@ -312,6 +426,7 @@ v.onpause=()=>{
   }
 };
 v.onended=()=>{
+  if(reviewRun){seek(last);return;}
   if(loop){seek(loop.a,false);startPlaying();}else renderFrame(last);
 };
 v.onseeked=()=>{
@@ -526,6 +641,7 @@ function position(){
   $("captionTitle").textContent=d.edit?"编辑 "+noteLabel(d.edit):"新批注";
 }
 function form(){
+  if(sampling)$("chooseStyle").disabled=!ready;
   $("message").value=d.text;
   $("category").value=d.kind;$("categoryName").textContent=d.kind;
   for(const id of ["message","range","point","in","out","play","back","forward","loop","anchor"])$(id).disabled=!ready;
@@ -580,6 +696,7 @@ function paintRange(){
   if(n){region.style.left=t[n.a]*100/duration+"%";region.style.width=(t[n.b]-t[n.a])*100/duration+"%";}
 }
 function runLoop(){
+  stopRun();
   if(!ready)return;
   if(loop){loopOff();return;}
   const n=bounds();
@@ -720,6 +837,7 @@ window.addEventListener("blur",stopPreview);
 // Drafts are per clip. Only explicitly added notes enter the handoff.
 function setTab(next){
   tab=next;const isNotes=next==="notes";
+  if(isNotes&&reviewRun){v.pause();stopRun();}
   $("notesTab").classList.toggle("active",isNotes);$("marksTab").classList.toggle("active",!isNotes);
   $("form").hidden=$("filters").hidden=$("sort").hidden=!isNotes;
   $("locations").hidden=isNotes;
@@ -797,7 +915,8 @@ function renderList(){
   if(tab==="marks"){
     currentCue=null;
     for(const c of clip.cues){
-      if(!c.label.toLowerCase().includes(q))continue;
+      if(q&&![c.label,c.detail,c.layer,...(c.actions||[]).flatMap(a=>[a.label,a.quote])]
+          .some(x=>x?.toLowerCase().includes(q)))continue;
       const line=el("article","entry cue");line._cue=c;line.classList.toggle("focus",cueActive(c));
       const go=()=>{seek(c.frame);if(!hasDraft(d)){selected=null;highlight();paintRange();draw();}};
       line.onclick=go;
@@ -807,10 +926,14 @@ function renderList(){
         safeChange(()=>{
           clearDraft();seek(c.frame);$("query").value="";setTab("notes");pinAnchor();
           if(c.type==="字幕")d.kind="字幕";
+          if(c.layer)d.kind=c.layer;
+          if(c.type==="配乐")d.kind="音乐";
+          if(c.type==="音效")d.kind="音效";
           form();$("message").focus();
         });
       }));
       line.append(top,el("div","body",c.label));list.append(line);
+      cueTools(c,line,top,q);
     }
     if(!list.children.length)empty(q?"没有匹配结果":"本片未附定位信息",q?"试试别的关键词":"有同版字幕或复看报告时，可在这里逐句定位。");
     return;
@@ -903,16 +1026,18 @@ function showHistory(){
       if(!raw)continue;
       const doc=JSON.parse(raw),rows=previousRows(old,doc);
       const drafts=rows.length-doc.notes.length;
-      if(!rows.length || (doc.exportConfirmed&&!drafts))continue;
+      const picked=old.clips[doc.styleChoice-1];
+      if((!rows.length&&!picked)||(doc.exportConfirmed&&!drafts))continue;
       const version={...old,savedAt:doc.savedAt||0};
       const flag=JSON.parse(localStorage.getItem(historyKey(version))||"null");
       const state=flag?.savedAt===version.savedAt?flag.state:null;
       if(state==="hidden")continue;
       const name="旧版 V"+old.revision;
-      const text=name+" 有 "+doc.notes.length+" 条批注"+(drafts?"、"+drafts+" 份草稿":"")+
+      const text=name+" 有 "+(picked?"选款 "+picked.styleCode+" "+picked.name+(rows.length?"、":""):"")+
+        (rows.length?doc.notes.length+" 条批注":"")+(drafts?"、"+drafts+" 份草稿":"")+
         (state==="saved"?"（已导出）":"待导出");
       const line=el("div","recovery");
-      const send=()=>{v.pause();download(version,rows);};
+      const send=()=>{v.pause();download(version,rows,doc.styleChoice);};
       const hide=()=>{
         ask("不再提醒 "+name+"？","本机旧批注仍会保留。隐藏后，本页不再显示这版提醒。","不再提醒",()=>{
           remember(version,"hidden");showHistory();
@@ -923,6 +1048,7 @@ function showHistory(){
         $("historyHeading").textContent=name+" · "+old.title;
         $("historyContext").textContent="当前为 V"+root.revision+"。下方保留旧版的时码和圈注位置，返修时需按原话和画面重新定位。";
         const list=$("historyList");list.replaceChildren();
+        if(picked)list.append(el("p","",old.stage==="sample"?"花字选款 "+picked.styleCode+" · "+picked.name:"解释画面选款 "+picked.styleCode+" · "+picked.name));
         const labels=numbering(rows);
         for(const n of rows.slice().sort(timeOrder)){
           const c=old.clips[n.clip-1],row=el("article","oldNote"),copy=el("div","copy");
@@ -958,7 +1084,7 @@ function showHistory(){
 window.addEventListener("storage",e=>{
   if(root.history?.some(h=>e.key==="koubo-review:"+h.id||e.key===historyKey(h)))showHistory();
 });
-function download(version,rows){
+function download(version,rows,choice){
   const now=Date.now();
   const labels=numbering(rows);
   const data={schema:root.schema,review:version.id,revision:version.revision,stage:version.stage,
@@ -966,6 +1092,7 @@ function download(version,rows){
     exportedAt:new Date(now).toISOString(),title:version.title,
     clips:version.clips.map(c=>({clip:c.id,name:c.name,size:c.size,fps:c.fps,variable:c.variable,offset:c.offset,frames:c.pts.length-1})),
     units:"帧从 0 起，区间 [a,b) 含起点不含终点，frame 是圈注帧。时间单位为微秒。坐标为实际显示画面左上角至右下角的 0–1 比例。"};
+  if(isSample(version))data.styleChoice=choice??null;
   try {check(data,version);}catch(err){toast(err.message);return;}
   const file=new Blob([JSON.stringify(data)],{type:"application/json;charset=utf-8"});
   if(file.size>12*1024*1024){toast("批注超过 12 MB，请减少笔划后导出");return;}
@@ -974,8 +1101,9 @@ function download(version,rows){
   link.href=URL.createObjectURL(file);document.body.append(link);link.click();link.remove();
   setTimeout(()=>URL.revokeObjectURL(link.href),30000);
   $("summary").textContent=(version===root?"当前版":"旧版 V"+version.revision+"，需在新版重新定位")+"，共 "+rows.length+" 条批注。文件保留原帧号与圈注，不含视频。";
+  if(choice)$("summary").textContent+=" 已选 "+version.clips[choice-1].styleCode+" 款「"+version.clips[choice-1].name+"」。";
   // A download request can be cancelled. Never mark it saved on the click alone.
-  const snapshot=JSON.stringify(rows);
+  const snapshot=snapshotOf(rows,choice);
   $("saved").onclick=()=>{
     if(version===root){confirmedExport=snapshot;save();}
     else {remember(version,"saved");showHistory();}
@@ -990,8 +1118,8 @@ $("export").onclick=()=>{
     if(pending[0].id!==clip.id)loadClip(pending[0].id-1);
     setTab("notes");return;
   }
-  if(!notes.length){toast("先在要修改的地方添加批注");return;}
-  download(root,notes);
+  if(!notes.length&&!styleChoice){toast(sampling?"先选一款，或添加修改意见":"先在要修改的地方添加批注");return;}
+  download(root,notes,styleChoice);
 };
 $("import").onclick=()=>{v.pause();$("file").click();};
 $("file").onchange=async()=>{
@@ -1001,11 +1129,11 @@ $("file").onchange=async()=>{
     if(file.size>12*1024*1024)throw Error("批注文件过大");
     const data=JSON.parse(await file.text());check(data);
     const apply=()=>{
-      notes=data.notes;resetSequence();drafts={};d=drafts[clip.id]=blank();clearDraft();
-      $("query").value="";filter="all";drawTimeline();setTab("notes");save();toast("已导入 "+notes.length+" 条同版批注");
+      styleChoice=data.styleChoice??null;showStyles();notes=data.notes;resetSequence();drafts={};d=drafts[clip.id]=blank();clearDraft();
+      $("query").value="";filter="all";drawTimeline();setTab("notes");save();toast("已导入 "+notes.length+" 条同版批注"+(styleChoice?"和选款 "+root.clips[styleChoice-1].styleCode:""));
     };
-    if(notes.length||Object.values(drafts).some(hasDraft))
-      ask("用导入的批注替换本机草稿？","文件包含 "+data.notes.length+" 条批注。当前页面的批注和未保存输入会被替换，请先导出需要保留的内容。","导入并替换",apply);
+    if(styleChoice||notes.length||Object.values(drafts).some(hasDraft))
+      ask("用导入的批注替换本机草稿？","文件包含 "+data.notes.length+" 条批注。当前页面的"+(sampling?"选款、":"")+"批注和未保存输入会被替换，请先导出需要保留的内容。","导入并替换",apply);
     else apply();
   }catch(err){toast(err instanceof SyntaxError?"请导入工作台导出的 JSON 批注":err.message);}
 };

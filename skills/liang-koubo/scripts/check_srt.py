@@ -17,7 +17,7 @@ def millis(stamp):
 
 def check(source, label, phrases=(), phrase_counts=(), *, project=None, item=None, words=None,
           video=None, ocr=None, zone=None, exceptions=None, slack=100,
-          dry_words=None, listen=False, terms=(), unchecked=None, visual=None):
+          dry_words=None, listen=False, terms=(), unchecked=None, visual=None, edit_map=None):
     cues = []
     durations, errors, runs, texts = [], [], [], []
     previous = short = count = 0
@@ -87,7 +87,7 @@ def check(source, label, phrases=(), phrase_counts=(), *, project=None, item=Non
             zone = canvas.ZONES.get(ratio, (.60,.90))
         errors.extend(audit(cues, project, item, words=words, video=video, ocr=ocr,
                             zone=zone, exceptions=exceptions, slack=slack, dry_words=dry_words,
-                            listen=listen, terms=(*terms,*phrases), unchecked=unchecked, visual=visual))
+                            listen=listen, terms=(*terms,*phrases), unchecked=unchecked, visual=visual, edit_map=edit_map))
     if durations:
         print(f"{label} {len(durations)} 条，均长 {count/len(durations):.1f} 字，"
               f"中位 {statistics.median(durations)/1000:.2f} 秒，短于 1 秒 {sum(d<1000 for d in durations)} 条，"
@@ -114,6 +114,7 @@ def main():
     parser.add_argument("--phrase", action="append", default=[], help="每份字幕都应完整保留的英文词组，可重复")
     parser.add_argument("--phrase-count", type=int, action="append", default=[],
                         help="有审定依据时按 --phrase 的顺序给出各词组出现次数")
+    parser.add_argument("--edit-map", type=Path, help="原话未改、另插画面时的同版时间线")
     parser.add_argument("--project", type=Path, help="按审定时间线检查保留字、数字、单位和片尾")
     parser.add_argument("--item", type=int, help="与单个字幕文件对应的时间线条目，从 1 起")
     parser.add_argument("--listen", action="store_true", help="按时间线保留顺序联查原片转写")
@@ -130,7 +131,7 @@ def main():
     args = parser.parse_args()
     if any((args.words, args.dry_words, args.listen, args.video, args.ocr, args.exceptions)) and len(args.files) != 1:
         parser.error("联查每次仅指定同一条成片的一个字幕文件")
-    if (args.project is not None or args.item is not None) and (
+    if (args.project is not None or args.item is not None or args.edit_map) and (
             args.project is None or not args.item or len(args.files) != 1):
         parser.error("联查时指定一个字幕文件、--project 项目根目录和 --item 序号")
     issues, errors, unchecked, summary = [], [], [], io.StringIO()
@@ -143,7 +144,7 @@ def main():
                               item=args.item, words=args.words, video=args.video, ocr=args.ocr,
                               zone=args.zone, exceptions=args.exceptions, slack=args.slack,
                               dry_words=args.dry_words, listen=args.listen, terms=args.term, unchecked=unchecked,
-                              visual=visual)
+                              visual=visual, edit_map=args.edit_map)
             issues.extend(dict(at_ms=position(msg,source), issue=msg) for msg in found)
         except (OSError, ValueError, ImportError, KeyError, TypeError, AttributeError, IndexError,
                 ArithmeticError, subprocess.SubprocessError) as error:

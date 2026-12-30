@@ -137,6 +137,18 @@ def inspect(manifest, blocks, duration, paths):
         raise ValueError("事件表 music 必须为 true 或 false")
     if music and planned is False:
         raise ValueError("事件表标记无配乐，不能同时传配乐参考轨")
+    segments = manifest.get("music_segments", [])
+    if not isinstance(segments, list) or (segments and planned is False):
+        raise ValueError("配乐段需为数组，无配乐时不得登记配乐段")
+    music_points = []
+    for j, seg in enumerate(segments, 1):
+        a,b = seg["a"], seg["b"]
+        if (type(a) is not int or type(b) is not int or not 0 <= a < b
+                or b*1000/fps > duration+0.5 or (frames is not None and b > frames)):
+            raise ValueError(f"第 {j} 个配乐段越出成片或帧号无效")
+        music_points.append(dict(a=a, b=b, label=seg.get("label") or f"配乐段 {j}"))
+    if music_points:
+        planned = True
     music_report = dict(planned=planned, reference=music)
     dry, stem = "voice" in paths and (not planned or music), "effects" in paths
     if planned and not music:
@@ -167,7 +179,9 @@ def inspect(manifest, blocks, duration, paths):
         if any(covered[lo:hi]):
             warn(start, "与其他音效同窗，核对是否双响或计划叠加", uid)
         covered[lo:hi] = bytes([1]) * len(covered[lo:hi])
-        report = dict(id=uid, label=ev.get("label", ""), at_ms=round(float(start), 1))
+        report = dict(id=uid, label=ev.get("label") or uid, a=a, b=b, at_ms=round(float(start), 1))
+        if action is not None:
+            report["action"] = action
         events.append(report)
         track = "effects" if stem else "diff" if dry else "mix"
         report["track"] = track
@@ -236,6 +250,7 @@ def inspect(manifest, blocks, duration, paths):
             warn(j*MS, issue)
         pending = current
     return dict(inputs={k: str(v) for k, v in paths.items()}, duration_ms=duration,
+                fps=str(fps), music_segments=music_points, **({"frames":frames} if frames else {}),
                 peak_dbfs=db(max(r["peak"] for r in blocks)), events=events, music=music_report,
                 issues=sorted(issues, key=lambda x: x["at_ms"]), unchecked=unchecked)
 

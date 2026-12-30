@@ -56,6 +56,46 @@ class Export(unittest.TestCase):
         self.assertNotIn("Traceback", run.stderr)
         return run.stderr
 
+    def test_insert_map_and_custom_handwriting(self):
+        video=self.movie("插入后.mp4","blue")
+        (self.folder/"制作过程").mkdir()
+        main=self.spec("制作过程/当前剪辑时间线.json",dict(fps=25,items=[dict(frames=20,
+             main_points=[dict(frame=f,label=str(f)) for f in (4,5,19)])]))
+        original=main.read_bytes()
+        clips=[dict(frame=0,frames=5,base_frame=0),dict(frame=5,frames=5,insert="反应后转场"),
+               dict(frame=10,frames=15,base_frame=5)]
+        data=dict(fps=25,items=[dict(base_frames=20,frames=25,clips=clips)])
+        edit=self.spec("审片时间线.json",data)
+        self.spec("词.json",[dict(text="点",start=400,end=500)])
+        layer=self.spec("手写.json",dict(stage="overlay",fps=25,size=[72,128],frames=25,words="词.json",
+            parts=[dict(id="right",a=10,b=22,dense=13,content="文字",sides=[dict(side="R")],
+                    cues=[dict(label="落笔",word=0,quote="点",show=10,done=12)])]))
+        cmd=("--project",self.folder,"--item","1","--edit-map",edit,"--overlay-cues",layer)
+        result=self.cli(video,*cmd)
+        self.assertEqual([p["frame"] for p in result["points"] if p["label"].isdigit()],[4,10,24])
+        self.assertTrue(any(p["frame"]==13 and "最密" in p["label"] for p in result["points"]))
+        self.assertIn("自定义花字","".join(result["unchecked"]))
+        self.assertEqual(main.read_bytes(),original)
+        self.spec("手写.stamps.json",{})
+        self.assertIn("已登记","".join(self.cli(video,*cmd,code=2)["errors"]))
+        for invalid in (dict(base_frame=6),dict(base_frame=4),dict(frame=11),dict(frames=16)):
+            clips[-1]=dict(dict(frame=10,frames=15,base_frame=5),**invalid)
+            self.spec(edit.name,data)
+            self.assertIn("插入段",self.cli(video,*cmd,code=2))
+
+    def test_manual_music_and_sound_positions(self):
+        movie=self.movie("手调.mp4","blue")
+        spec=dict(fps=25,frames=25,music=True,events=[dict(id="手调",a=3,b=10,action=4)],
+                  music_segments=[dict(a=0,b=10),dict(a=16,b=25,label="收束")],
+                  removed=[dict(id="旧音效",a=12,b=14)])
+        src=self.spec("声音.json",spec)
+        result=self.cli(movie,"--events",src)
+        self.assertEqual([e["action"] for e in result["sound"]],[4])
+        self.assertEqual([e["a"] for e in result["music_segments"]],[0,16])
+        self.assertFalse(result["music"]["reference"])
+        spec["music_segments"][-1]["b"]=26
+        self.assertIn("配乐段","".join(self.cli(movie,"--events",self.spec(src.name,spec),code=2)["errors"]))
+
     def test_caption_issue_or_failure(self):
         movie = self.movie("原生.mp4", "blue")
         srt = self.folder/"字幕.srt"

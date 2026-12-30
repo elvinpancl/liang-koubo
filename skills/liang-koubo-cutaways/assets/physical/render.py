@@ -4,7 +4,6 @@ from collections import Counter,defaultdict
 import contextlib
 from fractions import Fraction
 import json
-import os
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -13,7 +12,7 @@ import time
 
 sys.dont_write_bytecode=True
 from plan import HOME, FF, compile_plan, need, probe, raise_plaques, safe_break
-from layers import check_movie
+from layers import check_movie, save_new
 
 
 def compiler(header, folder):
@@ -341,7 +340,7 @@ def render(args):
             return
         need(encoder.returncode==0,"视频编码失败")
         if board:
-            os.link(targets["sheet"],outputs["sheet"])
+            save_new(targets["sheet"],outputs["sheet"])
             print("仅抽看分镜，正式渲染还需全帧核对",outputs["sheet"])
             return
         elapsed=time.monotonic()-start
@@ -354,7 +353,7 @@ def render(args):
         filt=f"select='{sel}',{tile}"
         sp.run(FF+["-i",movie,"-vf",filt,"-frames:v","1","-q:v","2",targets["sheet"]],check=True)
         for k,target in targets.items():
-            os.link(target,outputs[k])
+            save_new(target,outputs[k])
             print(outputs[k])
 
 

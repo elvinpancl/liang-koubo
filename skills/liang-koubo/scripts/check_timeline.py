@@ -123,6 +123,35 @@ def main_points(item):
     return result
 
 
+def inserted_timeline(path, timeline, item):
+    """Map an approved main track through inserts. No deleted, repeated or reordered base frames."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    original = timeline["items"][item-1]
+    edit = data["items"][item-1]
+    if (Fraction(str(data["fps"])) != Fraction(str(timeline["fps"]))
+            or edit["base_frames"] != original["frames"]
+            or any(k in original and edit.get(k) != original[k] for k in ("size", "aspect"))):
+        raise ValueError("插入段映射与原主轨的帧率、画幅或帧数不符")
+    cursor = base = 0
+    shifts = []
+    for row in edit["clips"]:
+        n = row["frames"]
+        if type(n) is not int or n <= 0 or type(row["frame"]) is not int or row["frame"] != cursor:
+            raise ValueError("插入段映射有空隙或重叠")
+        if "insert" in row:
+            if "base_frame" in row or not isinstance(row["insert"], str) or not row["insert"].strip():
+                raise ValueError("插入段须标明素材，不能同时引用主轨帧")
+            shifts.append((base, n))
+        else:
+            if type(row.get("base_frame")) is not int or row["base_frame"] != base:
+                raise ValueError("插入段映射缺失、重复或调换了原主轨")
+            base += n
+        cursor += n
+    if not shifts or type(edit["frames"]) is not int or cursor != edit["frames"] or base != original["frames"]:
+        raise ValueError("插入段时长与完整主轨不符")
+    return cursor, shifts
+
+
 def check(root, item_number=None, *, verify_video=False):
     import canvas
     data = json.loads((root / "制作过程/当前剪辑时间线.json").read_text(encoding="utf-8"))

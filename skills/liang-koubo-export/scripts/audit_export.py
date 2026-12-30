@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT/"liang-koubo/scripts"
 sys.path.insert(0,str(TOOLS))
 from layers import FF, need, probe, read
-from check_timeline import main_points
+from check_timeline import main_points, inserted_timeline
 import canvas
 import motion
 import pauses
@@ -228,9 +228,10 @@ def job(tool, *args, diagnostics=False):
     return data
 
 
-def plans(paths, spec, fps, warn, report):
+def plans(paths, spec, fps, warn, report, overlay_cues=None):
     compare, spans, times = {}, {}, []
-    for file in paths:
+    for file in [*paths, *([overlay_cues] if overlay_cues else [])]:
+        custom = file is overlay_cues
         file=file.resolve(strict=True)
         raw = file.read_bytes()
         plan = json.loads(raw)
@@ -238,14 +239,24 @@ def plans(paths, spec, fps, warn, report):
         need(stage not in spans, f"{stage} 方案重复")
         need(Fraction(str(plan["fps"]))==fps and plan["size"]==spec["size"]
              and plan["frames"]==spec["frames"], "方案与成片画幅、总帧数或时基不符，先映射到交付时基")
-        job(TOOLS/"layers.py",file,"verify")
+        if custom:
+            need(stage == "overlay" and plan["parts"] and not file.with_suffix(".stamps.json").exists(),
+                 "自定义花字仅接受未登记的贴片时间表，已登记的方案请用 --plan 核验")
+            report["unchecked"].append("自定义花字仅核对时序和同屏冲突，须对照实画与透明轨核查显示和引用")
+        else:
+            job(TOOLS/"layers.py",file,"verify")
         need(raw == file.read_bytes(), "核验期间方案已更新")
         words = motion.words_for(plan,file.parent)
         spans[stage] = plan["parts"]
         for p in plan["parts"]:
             key, a,b = p["id"],p["a"],p["b"]
+            need(type(a) is type(b) is int and 0 <= a < b <= spec["frames"], f"{key} 片段越界")
             cues = motion.resolve(plan,p,words)
             samples = {(a+b-1)//2}
+            if "dense" in p:
+                need(type(p["dense"]) is int and a <= p["dense"] < b, f"{key} 最密帧越界")
+                samples.add(p["dense"])
+                times.append((p["dense"],f"{key} 最密帧"))
             times.append((a,f"{key} 入场 · {p['content']}"))
             times.append((b-1, f"{key} 退场"))
             for c in cues:
@@ -288,6 +299,7 @@ def audit(a):
     def warn(frame,msg):
         report["issues"].append(dict(frame=frame,at_ms=round(frame*1000/fps),issue=msg))
     target = a.size
+    shifts = []
     if video.get("sample_aspect_ratio") not in (None,"1:1","0:1","N/A"):
         warn(0,"成片像素非正方形，核对实际显示比例")
     if meta["channels"] < 2 or meta["sample_rate"] < 44100:
@@ -302,7 +314,13 @@ def audit(a):
             if target and target != entry["size"]:
                 warn(0, f"指定尺寸 {target} 和本条时间线 {entry['size']} 不符")
             target = target or entry["size"]
-        expected=timeline["items"][a.item-1]["frames"] / Fraction(str(timeline["fps"]))
+        total = entry["frames"]
+        if a.edit_map:
+            total, shifts = inserted_timeline(a.edit_map, timeline, a.item)
+            need(Fraction(str(timeline["fps"])) == fps and total == meta["frames"],
+                 "插入段映射须与交付同帧率、同帧数")
+            report["summary"].append(f"保留原主轨，另插 {len(shifts)} 段，共 {total-entry['frames']} 帧")
+        expected = total / Fraction(str(timeline["fps"]))
         if abs(round(expected*fps)-meta["frames"])>0:
             warn(0,"总帧数与时间线折算结果不一致")
         if not a.fps and fps!=Fraction(str(timeline["fps"])):
@@ -323,11 +341,11 @@ def audit(a):
     meta["aspect"] = ratio
     zone = a.zone or canvas.ZONES.get(ratio, (.60,.90))
     try:
-        refs,shots=plans(a.plan,meta,fps,warn,report)
+        refs,shots=plans(a.plan,meta,fps,warn,report,a.overlay_cues)
         if a.main_only:
             need(not shots, "仅主讲与已登记空镜冲突")
             shots=[]
-        elif shots is None and a.project and round(expected*fps) == meta["frames"]:
+        elif shots is None and a.project and not shifts and round(expected*fps) == meta["frames"]:
             shots=legacy_cutaways(a.project,timeline,a.item,fps)
     except (OSError,ValueError,TypeError,KeyError,IndexError,ArithmeticError) as e:
         report["errors"].append(f"画面版本及跨轨检查未完成，{e}")
@@ -341,7 +359,8 @@ def audit(a):
                 points = report.setdefault("points", [])
                 factor = fps / Fraction(str(timeline["fps"]))
                 for point in main_points(entry):
-                    frame = min(meta["frames"]-1, round(point["frame"]*factor))
+                    moved = point["frame"] + sum(n for at,n in shifts if at <= point["frame"])
+                    frame = min(meta["frames"]-1, round(moved*factor))
                     points.append(dict(frame=frame, label=point["label"]))
                 points.sort(key=lambda point: point["frame"])
             except ValueError as e:
@@ -358,6 +377,8 @@ def audit(a):
         params=[a.srt,"--json","--zone",*map(str,zone),"--ocr" if a.ocr else "--video",a.ocr or path]
         if a.project:
             params.extend(["--project",a.project,"--item",str(a.item)])
+            if a.edit_map:
+                params.extend(["--edit-map",a.edit_map])
         for key in ("words","dry_words","exceptions"):
             if getattr(a,key):
                 params.extend(["--"+key.replace("_","-"),getattr(a,key)])
@@ -421,7 +442,10 @@ def audit(a):
         try:
             result=collect("check_mix.py",params)
             report["unchecked"].extend(result["unchecked"])
+            need(Fraction(result["fps"]) == fps and result.get("frames", meta["frames"]) == meta["frames"],
+                 "声音事件表与导出帧率或总帧数不符")
             report["sound"]=result["events"]
+            report["music_segments"]=result["music_segments"]
             report["music"]=result["music"]
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as e:
             report["errors"].append(f"混音检查未完成，{e}")
@@ -459,6 +483,8 @@ def main():
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument("movie",type=Path)
     cli.add_argument("--plan",type=Path,action="append",default=[])
+    cli.add_argument("--overlay-cues",type=Path,help="外部手写或双侧花字的时间表，仅查动作和同屏冲突")
+    cli.add_argument("--edit-map",type=Path,help="保留完整主轨且另插片段时的审片时间线")
     cli.add_argument("--size",type=int,nargs=2,help="交付宽高，缺省时读取本条时间线")
     cli.add_argument("--fps",type=Fraction)
     cli.add_argument("--item",type=int)
@@ -470,6 +496,8 @@ def main():
     for key in ("project","srt","ocr","words","exceptions","events","voice","music","effects","html"):
         cli.add_argument("--"+key,type=Path)
     a=cli.parse_args()
+    if a.edit_map and not a.project:
+        cli.error("插入段映射需要原项目与条目")
     if (a.project is None)!=(a.item is None) or ((a.voice or a.music or a.effects) and not a.events) or (
             (a.words or a.exceptions or a.dry_words or a.listen or a.term) and not a.srt) or (a.exceptions and not a.project):
         cli.error("项目配条目，人声、配乐与音效参考轨配事件表，词戳配字幕，换写还需审定项目")

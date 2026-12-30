@@ -22,6 +22,11 @@
 <main>
   <section id="editor" aria-label="视频审阅">
     <div id="clipBar">
+      <div id="styleBar" hidden>
+        <div id="styleTabs" role="group" aria-label="同帧预览不同风格"></div>
+        <span id="styleState" role="status"></span>
+        <button id="chooseStyle" type="button" disabled>选用这款</button>
+      </div>
       <button id="prevClip" class="icon" data-icon="left" title="上一条视频"></button>
       <label class="picker"><span id="num"></span><strong id="clipName"></strong><i data-icon="down"></i><select id="clips" aria-label="切换视频"></select></label>
       <button id="nextClip" class="icon" data-icon="right" title="下一条视频"></button>

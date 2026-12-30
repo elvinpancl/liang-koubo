@@ -4,7 +4,6 @@ from fractions import Fraction
 import json
 from math import ceil, isfinite
 from pathlib import Path
-import os
 import subprocess
 import sys
 import tempfile
@@ -258,7 +257,7 @@ def render(plan,p,zone,base,cues,path,layers):
         need(not proc.returncode, "全屏渲染失败")
         layers.check_movie(out,plan["size"],fps,len(frames),False)
         subprocess.run(layers.FF+["-i",str(out),"-f","null","-"],check=True)
-        os.link(out,path)
+        layers.save_new(out,path)
 
 
 def timing(plan,p,base):

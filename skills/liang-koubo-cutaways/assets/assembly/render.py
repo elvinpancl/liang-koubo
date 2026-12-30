@@ -85,7 +85,7 @@ def render(args):
             layers.check_movie(file,[w,h],fps,length,False)
             subprocess.run(layers.FF+["-i",str(file),"-f","null","-"], check=True)
         # Same-volume hard link publishes only a completed asset, without clobbering old drafts.
-        os.link(file,out)
+        layers.save_new(file,out)
 
 
 if __name__ == "__main__":

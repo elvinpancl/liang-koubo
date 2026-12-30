@@ -4,25 +4,50 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 import sys
 
-# Style selection is conditional. Export is the last step.
-ORDER = ("script", "cut", "captions", "overlay", "cutaways", "sound",
-         "export")
-STAGES = ORDER + ("sample",)
+# Step numbers identify responsibilities. The two visual layers can be reviewed in either order.
+ORDER = ("script", "cut", "captions", "overlay", "cutaways", "sound", "export")
+SAMPLES = {"overlay": "sample", "cutaways": "cutaway-sample"}
+STAGES = ORDER + tuple(SAMPLES.values())
 
 
-def next_stage(previous):
-    if previous == "sample":
-        return "overlay"
+def visual_stage(stage, style=None, *, from_sample=False):
+    """Keep style choices scoped to one layer. Missing evidence never means production."""
+    if stage not in SAMPLES:
+        if style is not None:
+            raise ValueError("--style 只用于本轮要做的花字或解释画面。")
+        return stage
+    label = "花字" if stage == "overlay" else "解释画面"
+    if style is None:
+        if from_sample:
+            raise ValueError(f"请先让用户选定{label}风格。只说「继续」不能选款，沿用当前样片，不重做。")
+        return SAMPLES[stage]
+    layer, _, value = style.partition(":")
+    if layer != stage or not (re.fullmatch(r"[A-Z](?:[+][A-Z])*|指定|沿用|授权", value)
+                              or (not from_sample and value == "局部")
+                              or (not from_sample and stage == "overlay" and value == "进度条")):
+        raise ValueError(f"需要本批{label}的选择依据，例如 --style {stage}:B。两层不能代选。")
+    return stage
+
+
+def next_stage(previous, *, cutaways_first=False, style=None):
+    for layer, sample in SAMPLES.items():
+        if previous == sample:
+            return visual_stage(layer, style, from_sample=True)
     if previous == "export":
         raise ValueError("成片导出是第 7 步，流程已经结束。")
-    return ORDER[ORDER.index(previous) + 1]
+    if cutaways_first and previous in ("captions", "cutaways", "overlay"):
+        stage = {"captions": "cutaways", "cutaways": "overlay", "overlay": "sound"}[previous]
+    else:
+        stage = ORDER[ORDER.index(previous) + 1]
+    return visual_stage(stage, style)
 
 
-def claim(project, request, stage, *, verify=False):
+def claim(project, request, stage, *, verify=False, style=None, after=None):
     if not request.strip() or stage not in STAGES:
         raise ValueError("需要稳定的用户消息标识和一个有效步骤。")
     key = hashlib.sha256(request.strip().encode()).hexdigest()
@@ -51,13 +76,19 @@ def claim(project, request, stage, *, verify=False):
             if last["request"] == key:
                 if last["stage"] != stage:
                     raise ValueError(f"本轮已锁定 {last['stage']}，禁止再做 {stage}。交付后结束本轮。")
+                if not verify and last.get("style") != style:
+                    raise ValueError("本轮的选款依据已变化，请核对用户原话与当前版本。")
                 return
             if key in claims:
                 raise ValueError(f"这是已处理的旧请求（{claims[key]}），不得覆盖当前步骤。")
+            if after in SAMPLES and last["stage"] == SAMPLES[after]:
+                raise ValueError(f"上一轮只领了选样，不能当作 {after} 正式版通过。请核对交接和选款。")
         if verify:
             raise ValueError("当前步骤与本次请求不符，未写入。")
         claims[key] = stage
         state = {"request": key, "stage": stage, "claims": claims}
+        if style is not None:
+            state["style"] = style
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder,
                                          prefix=".koubo-step.", delete=False) as stream:
             try:
@@ -78,12 +109,25 @@ def main():
     choice.add_argument("--after", choices=STAGES, help="用户已审并要求推进的上一项")
     choice.add_argument("--only", choices=STAGES, help="有依据的单项、选样或返修")
     choice.add_argument("--verify", choices=STAGES, help="只核对当前请求与步骤，不领取、不写入")
+    parser.add_argument("--style", metavar="图层:选款",
+                        help="仅按用户本条或本批选择填写，如 overlay:B、cutaways:A。未定先出同段选样。")
+    parser.add_argument("--cutaways-first", action="store_true",
+                        help="配合 --after，按交接中先审空镜、再补花字的次序推进")
     args = parser.parse_args()
+    if args.cutaways_first and not args.after:
+        parser.error("--cutaways-first 仅与 --after 一起使用")
     try:
-        stage = "script" if args.start else args.only or args.verify or next_stage(args.after)
+        if args.verify:
+            if args.style is not None:
+                raise ValueError("--verify 只核对已领取的标识，无需 --style。")
+            stage = args.verify
+        elif args.after:
+            stage = next_stage(args.after, cutaways_first=args.cutaways_first, style=args.style)
+        else:
+            stage = visual_stage(args.only or "script", args.style)
         if sys.stdin.isatty():
             raise ValueError("请从标准输入传入用户消息标识。")
-        claim(Path.cwd(), sys.stdin.read(), stage, verify=args.verify is not None)
+        claim(Path.cwd(), sys.stdin.read(), stage, verify=args.verify is not None, style=args.style, after=args.after)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(stage)

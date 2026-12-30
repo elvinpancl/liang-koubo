@@ -6,25 +6,30 @@
 
 想保留哪句话，就取消它的删除线。想再剪掉一句，就在原文上划掉它。粗剪以你最后保存的稿子为准。
 
-| 剪辑流程 | 这一环节做什么 |
+| 8 个 Skill | 可以做什么 |
 | --- | --- |
 | [1 · 文字处理](skills/liang-koubo-script/SKILL.md) | 整理全文，比较重录，在原话上标删减，保留论证、条件和案例。 |
-| [2 · 粗剪](skills/liang-koubo-cut/SKILL.md) | 按定稿选镜头，缩短句中停顿，调语速、情绪起伏、人声、构图和色彩。 |
+| [2 · 粗剪](skills/liang-koubo-cut/SKILL.md) | 按定稿选镜头，缩短句中停顿，调整语速、情绪节奏、人声与构图，完成调色和美颜。 |
 | [3 · 字幕](skills/liang-koubo-captions/SKILL.md) | 对齐剪后人声，按语义断句，核对专名和数字，保留可编辑字幕。 |
-| [4 · 花字](skills/liang-koubo-effects/SKILL.md) | 用同一帧试样，选定后跟着口播出字，避开人脸和字幕。 |
-| [5 · 空镜与动画](skills/liang-koubo-cutaways/SKILL.md) | 用实拍、截图和动画讲清过程，遮住跳切，结论说到再出现。 |
+| [4 · 花字](skills/liang-koubo-effects/SKILL.md) | 先在同段视频里选花字风格，再跟着口播出字，按需加顶部细进度条。 |
+| [5 · 空镜与动画](skills/liang-koubo-cutaways/SKILL.md) | 单独选解释方式。比较实拍、截图或动画，选定后按内容搭配。 |
 | [6 · 声音设计](skills/liang-koubo-sound/SKILL.md) | 按动作配音效。你来选曲，AI 分段混音，保留你手调的声音。 |
 | [7 · 成片导出](skills/liang-koubo-export/SKILL.md) | 导出视频和同版字幕，检查黑屏、卡顿、画面、字幕和声音。 |
+| [8 · 审核工作台](skills/liang-koubo-review/SKILL.md) | 打开已有视频，同帧对比选款、逐帧圈注、串看镜头，按批注定位返修。 |
 
-支持横屏 16∶9、4∶3 和竖屏 9∶16。审片时打开[审核工作台](skills/liang-koubo/references/审核工作台.md)，左右键逐帧看，圈出问题，点「导出给 AI」后让助手按批注修改。
+支持横屏 16∶9、4∶3 和竖屏 9∶16。剪辑从文字处理到成片导出共 7 步。审核工作台从粗剪开始随片交付，也能单独审已有视频。
 
 ## 怎么用
 
 把 [仓库链接](https://github.com/elvinpancl/liang-koubo) 发给 Codex 或 Claude Code，告诉它素材放在哪里。
 
-> 把这套口播剪辑 skills 装进当前项目，保留总入口和全部分步。用 liang-koubo 剪「原片」文件夹里的这条口播，画幅 4∶3。先给我看带删除线的完整逐字稿，不预设时长。
+> 把这套口播剪辑 skills 装进当前项目，包含总入口、7 个剪辑分步和审核工作台。用 liang-koubo 剪「原片」文件夹里的这条口播，画幅 4∶3。先给我看带删除线的完整逐字稿，不预设时长。
 
-只有文字稿，也可以直接用 `liang-koubo-script`，按段落标删和定位。已有成片时，可以直接指定要改的环节。
+花字和解释画面分开选。没定风格时，AI 先拿同一段做不同样片，在工作台点 A、B 可以停在同一帧比较。直接回复「选 B」也行。已经指定或明确沿用的风格，按你的选择做。
+
+只有文字稿，也可以直接用 `liang-koubo-script`，按段落标删和定位。已有视频，可以直接这样说。
+
+> 用 `liang-koubo-review` 给这条视频开审核工作台，把同版字幕带上。我要在画面上圈出几处，再把意见导出给你。
 
 <details>
 <summary>手动安装与运行条件</summary>
@@ -39,7 +44,7 @@ DISABLE_TELEMETRY=1 npx skills add elvinpancl/liang-koubo -a codex --skill 'lian
 DISABLE_TELEMETRY=1 npx skills add elvinpancl/liang-koubo -a claude-code --skill 'liang-koubo*'
 ```
 
-也可以[下载 ZIP](https://github.com/elvinpancl/liang-koubo/archive/refs/heads/main.zip)。把 `skills/` 下的 [总入口](skills/liang-koubo/SKILL.md) 和 7 个分步目录一起放进项目的 `.agents/skills/`（Codex）或 `.claude/skills/`（Claude Code）。已有手改先保留。重新打开项目后查找 `liang-koubo` 和 `liang-koubo-script`。
+也可以[下载 ZIP](https://github.com/elvinpancl/liang-koubo/archive/refs/heads/main.zip)。把 `skills/` 下的 [总入口](skills/liang-koubo/SKILL.md)、7 个剪辑分步和[审核工作台](skills/liang-koubo-review/SKILL.md)一起放进项目的 `.agents/skills/`（Codex）或 `.claude/skills/`（Claude Code）。已有手改先保留。重新打开项目后，可用 `liang-koubo` 开始剪辑，用 `liang-koubo-review` 直接审片。只需审片时，把安装命令末尾的 `'liang-koubo*'` 换成 `liang-koubo-review` 即可。
 
 - 文字稿可直接处理。从音视频生成词级时间戳需本地转写工具及模型，见[文字处理](skills/liang-koubo-script/SKILL.md)。
 - 视频处理建议使用 Python 3.12、Pillow、NumPy、FFmpeg 和 ffprobe。完整流程面向 macOS，识字和人脸检测依赖 Vision，透明轨与实物动画用到系统框架和 clang、clang++。

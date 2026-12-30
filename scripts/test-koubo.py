@@ -76,6 +76,9 @@ class Workflow(unittest.TestCase):
                     continue
                 script_modules = modules if file.suffix == ".py" else None
                 for name in foreign_steps(directory.parent.name, file.read_text(encoding="utf8"), script_modules):
+                    # The old controller command delegates only to the standalone workbench.
+                    if file == TOOLS/"review.py" and name == "liang-koubo-review":
+                        continue
                     failures.append(f"{file.relative_to(ROOT)} 调用了 {name}")
             for document in directory.parent.rglob("*.md"):
                 for link in re.findall(r"\]\(([^)]+\.(?:py|js|mjs|sh))\)",document.read_text(encoding="utf8")):
@@ -140,16 +143,71 @@ class Workflow(unittest.TestCase):
     def test_flow(self):
         order = ("script","cut","captions","overlay","cutaways","sound","export")
         self.assertEqual(step.ORDER, order)
-        self.assertEqual(step.next_stage("sample"), "overlay")
+        self.assertEqual(step.next_stage("sample", style="overlay:A"), "overlay")
         for previous, following in zip(order, order[1:]):
             with self.subTest(previous=previous):
-                self.assertEqual(step.next_stage(previous), following)
+                self.assertEqual(step.next_stage(previous), step.SAMPLES.get(following, following))
                 step.claim(self.folder, previous, previous)
                 with self.assertRaises(ValueError):
                     step.claim(self.folder, previous, following)
-        self.assertEqual(step.STAGES, order + ("sample",))
+        self.assertEqual(step.STAGES, order + ("sample", "cutaway-sample"))
         with self.assertRaisesRegex(ValueError, "成片导出"):
             step.next_stage("export")
+
+    def test_cutaways_first_preserves_review_stops(self):
+        for previous, expected in (("captions", "cutaway-sample"), ("cutaway-sample", "cutaways"),
+                                   ("cutaways", "sample"), ("sample", "overlay"),
+                                   ("overlay", "sound"), ("sound", "export")):
+            request = "approved-" + previous
+            chosen = subprocess.check_output([sys.executable, "-B", TOOLS/"step.py",
+                                              "--after", previous, "--cutaways-first",
+                                              *(["--style", expected + ":B"] if expected in step.SAMPLES else [])],
+                                             input=request, text=True, cwd=self.folder)
+            self.assertEqual(chosen.strip(), expected)
+            step.claim(self.folder, request, expected, verify=True)
+            with self.assertRaises(ValueError):
+                step.claim(self.folder, request, previous)
+        with self.assertRaises(ValueError):
+            step.next_stage("export", cutaways_first=True)
+
+    def test_visual_styles_are_independent_on_continue_and_direct_entry(self):
+        ledger = self.folder/"制作过程/.koubo-step.json"
+        def run(key, *args, expected=None, error=None):
+            saved = ledger.read_bytes() if ledger.exists() else None
+            result = subprocess.run([sys.executable, "-B", TOOLS/"step.py", *args],
+                                    cwd=self.folder, input=key, text=True, capture_output=True)
+            if error:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(ledger.read_bytes() if ledger.exists() else None, saved)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+                step.claim(self.folder, key, expected, verify=True)
+        for previous, layer, sample, other in (("captions", "overlay", "sample", "cutaways"),
+                                               ("overlay", "cutaways", "cutaway-sample", "overlay")):
+            run("continue-"+previous, "--after", previous, expected=sample)
+            run("direct-"+layer, "--only", layer, expected=sample)
+            run("direct-"+layer, "--only", layer, "--style", layer+":A", error="已锁定")
+            run("resume-"+sample, "--after", sample, error="先让用户选定")
+            run("skip-"+sample, "--after", layer, error="不能当作")
+            run("wrong-"+sample, "--after", sample, "--style", other+":B", error="不能代选")
+            run("guess-"+sample, "--only", layer, "--style", layer+":继续", error="不能代选")
+            run("chosen-"+sample, "--after", sample, "--style", layer+":B", expected=layer)
+            run("chosen-"+sample, "--after", sample, "--style", layer+":A", error="选款依据")
+            run("reuse-"+layer, "--only", layer, "--style", layer+":沿用", expected=layer)
+            run("fix-"+layer, "--only", layer, "--style", layer+":局部", expected=layer)
+        run("progress", "--only", "overlay", "--style", "overlay:进度条", expected="overlay")
+        run("other", "--only", "sound", "--style", "overlay:A", error="只用于")
+
+    def test_explicit_visual_instructions_stay_in_the_current_layer(self):
+        self.assertEqual(step.next_stage("captions", style="overlay:指定"), "overlay")
+        self.assertEqual(step.next_stage("overlay", style="cutaways:A+B"), "cutaways")
+        self.assertEqual(step.next_stage("captions", cutaways_first=True, style="cutaways:授权"), "cutaways")
+        for source, bad in (("sample", "overlay:局部"), ("sample", "overlay:进度条"),
+                            ("cutaway-sample", "overlay:C"), ("cutaway-sample", "cutaways:推荐")):
+            with self.assertRaises(ValueError):
+                step.next_stage(source, style=bad)
 
     def test_legacy_sound_before_cutaways(self):
         # 旧项目的音效记录只证明领过该步，不能替代画面完成后的声音复核。
@@ -159,10 +217,12 @@ class Workflow(unittest.TestCase):
         step.claim(self.folder, "old", "sound", verify=True)
         self.assertEqual(ledger.read_bytes(), original)
         for request, flag, stage, expected in (
-                ("visual", "--only", "cutaways", "cutaways"),
+                ("visual", "--only", "cutaways", "cutaway-sample"),
+                ("picked", "--after", "cutaway-sample", "cutaways"),
                 ("mix", "--after", "cutaways", "sound"),
                 ("video", "--after", "sound", "export")):
-            result = subprocess.run([sys.executable, "-B", TOOLS/"step.py", flag, stage],
+            result = subprocess.run([sys.executable, "-B", TOOLS/"step.py", flag, stage,
+                                     *(["--style", "cutaways:A"] if request == "picked" else [])],
                                     cwd=self.folder, input=request, text=True, capture_output=True, check=True)
             self.assertEqual(result.stdout.strip(), expected)
             step.claim(self.folder, request, expected, verify=True)
@@ -325,6 +385,48 @@ class Workflow(unittest.TestCase):
         out = subprocess.check_output([sys.executable, TOOLS/"pauses.py",f,"--fps","60"])
         self.assertEqual(json.loads(out)["saved_ms"],0)
         self.assertEqual(list(self.folder.iterdir()),[f])
+
+    @unittest.skipUnless(MEDIA, "需 FFmpeg")
+    def test_top_progress_in_three_aspects(self):
+        tool=ROOT/"skills/liang-koubo-effects/scripts/progress.py"
+        for w,h in ((192,108),(144,108),(108,192)):
+            dst=self.folder/f"{w}-{h}.mp4"
+            bar=self.folder/f"{w}-{h}-top.mp4"
+            subprocess.run([*layers.FF,"-f","lavfi","-i",f"color=black:s={w}x{h}:r=60000/1001",
+                            "-frames:v","81","-c:v","libx264",dst],check=True)
+            cmd=[sys.executable,"-B",tool,dst,"--height","4"]
+            subprocess.run([*cmd,"--out",bar],check=True,capture_output=True)
+            layers.check_movie(bar,[w,4],Fraction(60000,1001),81,False)
+            original=bar.read_bytes()
+            self.assertNotEqual(subprocess.run([*cmd,"--out",bar],capture_output=True).returncode,0)
+            self.assertEqual(original,bar.read_bytes())
+            out=self.folder/f"{w}-{h}-preview.mp4"
+            subprocess.run([*layers.FF,"-i",dst,"-i",bar,"-filter_complex","overlay=0:0",
+                           "-c:v","libx264","-crf","12",out],check=True)
+            subprocess.run([sys.executable,"-B",tool,out,"--height","4","--check-top"],
+                           check=True,capture_output=True)
+            wrong=subprocess.run([*cmd,"--check-top"],capture_output=True,text=True)
+            self.assertNotEqual(wrong.returncode,0)
+            self.assertIn("第 0 帧",wrong.stderr)
+
+    def test_no_hardlinks_no_overwrite(self):
+        import errno
+        from unittest.mock import patch
+        src, dst = self.folder/"片段.mov", self.folder/"交付.mov"
+        src.write_bytes(b"video")
+        with patch.object(layers.os,"link",side_effect=OSError(errno.ENOTSUP,"unsupported")):
+            layers.save_new(src,dst)
+            self.assertEqual(dst.read_bytes(),b"video")
+            src.write_bytes(b"new")
+            with self.assertRaises(FileExistsError):
+                layers.save_new(src,dst)
+            self.assertEqual(dst.read_bytes(),b"video")
+            bad=self.folder/"未写完.mov"
+            with patch.object(layers.shutil,"copyfileobj",side_effect=OSError(errno.ENOSPC,"full")):
+                with self.assertRaises(OSError):
+                    layers.save_new(src,bad)
+            self.assertFalse(bad.exists())
+            self.assertEqual(src.read_bytes(),b"new")
 
     def test_layout(self):
         doc = (TOOLS.parent/"references/画面与返修.md").read_text()

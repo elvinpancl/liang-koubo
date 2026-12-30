@@ -37,7 +37,7 @@ def spoken_cues(cues, exceptions):
     return mapped
 
 
-def compare_text(root, item, cues, spoken):
+def compare_text(root, item, cues, spoken, edit_map=None):
     if type(item) is not int or item < 1:
         raise ValueError("项目联查需指定条目序号，从 1 起")
     file = root/"制作过程/当前剪辑时间线.json"
@@ -49,7 +49,8 @@ def compare_text(root, item, cues, spoken):
         return ["时间线已更新，请按当前版本重新核对"]
     data = json.loads(raw)
     entry = data["items"][item-1]
-    duration = round(1000 * entry["frames"] / Fraction(str(data["fps"])))
+    frames = timeline.inserted_timeline(edit_map, data, item)[0] if edit_map else entry["frames"]
+    duration = round(1000 * frames / Fraction(str(data["fps"])))
     if cues[-1][1] > duration:
         issues.append(f"第 {len(cues)} 条字幕结束 {cues[-1][1]} 毫秒，超过片尾 {duration} 毫秒")
     # The cut verifier already mapped moved openings and approved deletions.
@@ -392,13 +393,13 @@ def inspect_video(video, cues, zone, *, project=None, terms=(), reader=None, vis
 
 
 def audit(cues, project=None, item=None, *, words=None, dry_words=None, listen=False, terms=(), unchecked=None,
-          video=None, ocr=None, zone=(.60,.90), exceptions=None, slack=100, visual=None):
+          video=None, ocr=None, zone=(.60,.90), exceptions=None, slack=100, visual=None, edit_map=None):
     if exceptions and not project:
         raise ValueError("换写须对照当前项目和条目")
     if video and ocr:
         raise ValueError("原生视频与已提取的识字结果只能选一种")
     spoken = spoken_cues(cues, exceptions)
-    issues = compare_text(project,item,cues,spoken) if project is not None else []
+    issues = compare_text(project,item,cues,spoken,edit_map) if project is not None else []
     if words or dry_words or listen:
         data,source,timed = speech_check.select(project,item,dry_words,words)
         if not timed:

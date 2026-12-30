@@ -176,6 +176,148 @@ class Workbench(unittest.TestCase):
         self.assertEqual(n["cues"],["要点","提示音"])
         self.assertEqual(n["shapes"][0]["bounds"],[43,77,172,268])
 
+    def test_standalone_install_and_legacy_command(self):
+        isolated=self.work/"single"/"liang-koubo-review"
+        shutil.copytree(ROOT/"skills"/"liang-koubo-review",isolated)
+        cmd=[sys.executable,"-I","-B",isolated/"scripts/review.py"]
+        result=json.loads(subprocess.check_output([*cmd,"build",self.movie,"--srt",f"1={self.sub}"],
+                                                 cwd=self.work,text=True))
+        self.assertEqual(result["stage"],"review")
+        self.assertEqual(result["clips"][0]["cues"],3)
+        notes=self.write("批注.json",self.note())
+        data=json.loads(subprocess.check_output([*cmd,"read",self.board,"--notes",notes],
+                                               cwd=self.work,text=True))
+        self.assertEqual(data,self.cli("read",self.board,"--notes",notes))
+        self.assertEqual(data["notes"][0]["cues"],["第一句"])
+        self.assertFalse((self.work/"制作过程/.koubo-step.json").exists())
+
+    def test_compare_reordered_exports_without_restoring_deleted_notes(self):
+        self.build()
+        older=self.note()
+        older["notes"].append(dict(older["notes"][0],id="N002",text="已撤下"))
+        prior=self.write("上次.json",older)
+        new=self.note()
+        new["notes"][0].update(id="N002",status="resolved")
+        new["notes"].append(dict(new["notes"][0],id="N001",text="新意见",status="open"))
+        current=self.write("本次.json",new)
+        result=self.cli("read",self.board,"--notes",current,"--previous",prior)
+        self.assertEqual([r["text"] for r in result["notes"]],["新意见"])
+        changes=result["comparison"]
+        self.assertEqual(changes["matched"],[dict(previous="N001",current="N002",was="open",now="resolved")])
+        self.assertEqual(changes["current_unmatched"][0]["id"],"N001")
+        self.assertEqual(changes["previous_unmatched"][0]["id"],"N002")
+        older.update(review="other")
+        self.cli("read",self.board,"--notes",current,"--previous",self.write("异版.json",older),
+                 failure="同一审片版")
+
+    def visual_reports(self):
+        shots=dict(stage="cutaways",fps=30,frames=120,parts=[
+            dict(a=2,b=12,label="第一镜",dense=10,content="原文与重点",asset="private.mov",
+                 cues=[dict(show=3,done=5,label="放大依据",quote="依据",art="private.png")]),
+            dict(a=14,b=20,label="第二镜"),dict(a=93,b=100,label="第三镜")])
+        ink=dict(stage="overlay",parts=[dict(a=56,b=85,content="花字",cues=[
+            dict(show=58,done=62,label="强调动作")])])
+        mix=dict(events=[dict(a=4,b=8,frame=5,action=5,label="提示音")],
+                 removed=[dict(a=4,b=8,label="已撤销")],
+                 music_segments=[dict(a=0,b=119,label="转折")])
+        args=[]
+        for name,report in (("镜头",shots),("花字",ink),("手调",mix)):
+            args.extend(["--report","1="+str(self.write(name+".json",report))])
+        return args
+
+    def test_visual_and_manual_mix_reports(self):
+        self.build(*self.visual_reports())
+        c=review.load_page(self.board)["clips"][0]["cues"]
+        self.assertEqual([(m["type"],m["frame"]) for m in c],
+                         [("配乐",0),("画面",2),("音效",4),("画面",14),("画面",56),("画面",93)])
+        self.assertNotIn("private.",str(c))
+        self.assertEqual(c[1]["actions"][0]["done"],5)
+        self.assertEqual(c[1]["dense"],10)
+        self.assertEqual(c[4]["layer"],"贴片")
+        note=self.cli("read",self.board,"--notes",self.write("notes.json",self.note()))["notes"][0]
+        self.assertEqual(note["actions"][0]["label"],"放大依据")
+        self.assertEqual(note["sounds"],[dict(label="提示音",start=4,action=5)])
+        self.assertEqual(note["cues"],["转折","第一镜","提示音"])
+
+    def test_action_bounds_and_word_clock(self):
+        timing=self.write("词.json",[dict(text="看",start=135,end=300)])
+        action=dict(word=0,quote="看",done=6,label="下划线")
+        part=dict(id="shot",a=3,b=9,label="例子",cues=[action])
+        plan=dict(stage="cutaways",fps=30,frames=120,words=timing.name,parts=[part])
+        self.build("--report","1="+str(self.write("计划.json",plan)))
+        c=review.load_page(self.board)["clips"][0]["cues"][0]
+        self.assertEqual(c["actions"][0]["show"],5)
+        for doc in (dict(parts=[dict(part,dense=9,cues=[])]),
+                    dict(parts=[dict(part,cues=[dict(action,show=5,done=9)])]),
+                    dict(events=[dict(a=3,b=8,action=120,label="点击")])):
+            self.build("--replace","--report","1="+str(self.write("问题.json",doc)),failure="越界")
+            self.assertEqual(review.load_page(self.board)["clips"][0]["cues"][0],c)
+
+    @unittest.skipUnless(BROWSER,"--browser needs installed Playwright")
+    def test_parts_browser(self):
+        self.cli("build",self.movie,self.movies[1],"--stage","export",*self.visual_reports(),"--no-strip")
+        js=Path(__file__).with_suffix(".cjs")
+        res=subprocess.run(["node",js,self.board,"--parts"],text=True,capture_output=True,timeout=60)
+        self.assertEqual(res.returncode,0,res.stderr+res.stdout)
+
+    def styles(self, stage):
+        other = self.work/"同段另一款.mp4"
+        subprocess.run([*review.FF, "-i", self.movie, "-vf", "hflip", "-threads", "2",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", other], check=True)
+        self.cli("build", self.movie, other, "--stage", stage, "--no-strip",
+                 "--name", "1=实拍", "--name", "2=局部放大")
+        return other
+
+    def test_style_candidates_require_distinct_same_segment_variants(self):
+        self.build(stage="sample", failure="至少两款")
+        self.cli("build", self.movie, self.movie, "--stage", "cutaway-sample", "--no-strip", failure="完全相同")
+        self.cli("build", self.movie, self.movies[1], "--stage", "sample", "--no-strip", failure="逐帧时间")
+        self.cli("build", self.movie, self.movies[0], "--offset", "1=9", "--offset", "2=10",
+                 "--stage", "cutaway-sample", "--no-strip", failure="逐帧时间")
+        self.assertFalse(self.board.exists())
+
+    def test_choice_only_is_scoped_to_the_review_revision(self):
+        other = self.styles("sample")
+        doc = dict(self.note(), notes=[])
+        proposal = self.write("选款.json", doc)
+        self.assertIsNone(self.cli("read", self.board, "--notes", proposal)["style_choice"])
+        for bad in (True, 0, "2", 3):
+            self.write("选款.json", dict(doc, styleChoice=bad))
+            self.cli("read", self.board, "--notes", proposal, failure="选款")
+        self.write("选款.json", dict(doc, styleChoice=2))
+        result = self.cli("read", self.board, "--notes", proposal)
+        self.assertEqual(result["style_choice"], dict(layer="overlay", clip=2, code="B",
+                                                      name="局部放大", current=True, verified=True))
+        other.write_bytes(b"changed")
+        self.cli("read", self.board, "--notes", proposal, failure="所选样片已更换")
+        self.build("--replace", stage="overlay")
+        previous = self.cli("read", self.board, "--notes", proposal)
+        self.assertTrue(previous["historical"])
+        self.assertFalse(previous["style_choice"]["current"])
+        self.assertFalse(previous["style_choice"]["verified"])
+        self.write("选款.json", dict(self.note(), styleChoice=1))
+        self.cli("read", self.board, "--notes", proposal, failure="选款")
+
+    @unittest.skipUnless(BROWSER,"--browser needs installed Playwright")
+    def test_style_browser(self):
+        self.styles("cutaway-sample")
+        preview = self.board.read_bytes()
+        self.build("--replace",stage="cutaways")
+        updated = self.work/"更新页.html"
+        updated.write_bytes(self.board.read_bytes())
+        self.board.write_bytes(preview)
+        proposal = self.work/"选择.json"
+        js=Path(__file__).with_suffix(".cjs")
+        res=subprocess.run(["node", js, self.board, "--style", proposal, updated],
+                           text=True, capture_output=True, timeout=60)
+        self.assertEqual(res.returncode,0,res.stderr+res.stdout)
+        data = self.cli("read", self.board, "--notes", proposal)
+        self.assertEqual((data["total"], data["style_choice"]["layer"], data["style_choice"]["code"]),
+                         (0, "cutaways", "B"))
+        old = self.cli("read", self.board, "--notes", str(proposal)+".previous")
+        self.assertTrue(old["historical"])
+        self.assertEqual(old["style_choice"]["code"],"A")
+
     def test_stale_and_protected_paths(self):
         self.board.write_text("已有用户文件",encoding="utf8")
         self.build(failure="入口已存在")
@@ -288,7 +430,7 @@ class Workbench(unittest.TestCase):
         checkout=self.work/"liang-koubo"
         entry=checkout/"skills/liang-koubo/assets/review/index.html"
         entry.parent.mkdir(parents=True)
-        shutil.copyfile(review.ASSETS/"index.html",entry)
+        shutil.copyfile(TOOLS.parent/"assets/review/index.html",entry)
         self.board=checkout/"审核工作台.html"
         self.cli("build",self.movie,*self.movies[1:],"--stage","captions","--srt","2="+str(self.sub),
                  "--out",self.board)
