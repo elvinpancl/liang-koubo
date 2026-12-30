@@ -103,6 +103,40 @@ class Workflow(unittest.TestCase):
         standalone.write_bytes((TOOLS/"check_srt.py").read_bytes())
         subprocess.run([sys.executable, "-B", standalone, data], check=True, capture_output=True)
 
+    def test_text_first(self):
+        """只有文字时可以开工。全文与手改取舍应完整传给粗剪。"""
+        start = subprocess.run([sys.executable, "-B", TOOLS / "step.py", "--start"],
+                               cwd=self.folder, input="first-text", text=True,
+                               capture_output=True, check=True)
+        self.assertEqual(start.stdout.strip(), "script")
+        original = "每人每天花二十分钟，\n每组每天花二十分钟，周末除外。"
+        marked = "~~每人每天花二十分钟，~~\n每组每天花二十分钟，周末除外。"
+        self.assertEqual(marked.replace("~~", ""), original)
+        def check(body, actual):
+            md = ("# 逐字稿\n> 取消删除线就会保留。\n" + body
+                  + "\n## 原片定位与取舍（不念）\n原文第 1 段，重说。")
+            return check_timeline.compare_review(md, [{"text": actual}])
+        kept = original.splitlines()[1]
+        self.assertIsNone(check(marked, kept))
+        self.assertIsNone(check(original, original))
+        self.assertIsNotNone(check(original, kept))
+        self.assertIsNotNone(check(marked, "每组每天花二十分钟。"))
+        self.assertIsNotNone(check(marked.replace("，~~\n", "，\n~~"), kept))
+        self.assertFalse(list(self.folder.glob("*.mp4")))
+
+    def test_spoken_text_entry(self):
+        """用真实第一步入口读取带时间的重复口播，不替人删掉重录。"""
+        words = [{"text": text, "start": i * 3000, "end": i * 3000 + 2500}
+                 for i, text in enumerate(("先把录好的素材转成文字", "先把录好的素材转成文字，再看第二遍"))]
+        source, result = self.folder/"词戳.json", self.folder/"核对.json"
+        source.write_text(json.dumps(words, ensure_ascii=False), encoding="utf8")
+        tool = ROOT / "skills/liang-koubo-script/scripts/voice.py"
+        output = subprocess.check_output([sys.executable, "-B", tool, "--words",
+                                          source, "--out", result], text=True)
+        self.assertIn("重说候选", output)
+        self.assertEqual(json.loads(result.read_text(encoding="utf8")), words)
+        self.assertEqual(json.loads(source.read_text(encoding="utf8")), words)
+
     def test_flow(self):
         order = ("script","cut","captions","overlay","cutaways","sound","export")
         self.assertEqual(step.ORDER, order)

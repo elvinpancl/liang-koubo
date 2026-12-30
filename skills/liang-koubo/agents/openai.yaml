@@ -1,4 +1,4 @@
 interface:
   display_name: "口播剪辑skills"
-  short_description: "逐条定画幅，每轮一项，工作台逐帧圈注和按批注返修，保留手调"
-  default_prompt: "请使用 $liang-koubo，先逐条确定画幅，再按交接和本次指令确定唯一审阅项，只执行这一项。视频用审核工作台交审，返修先核对批注版本与画面，交付即停。"
+  short_description: "从文字处理开始，按定稿粗剪，逐步完成字幕、花字、空镜、声音和成片导出"
+  default_prompt: "请使用 $liang-koubo，新口播先给我一份带删除线的完整逐字稿，已有项目按交接和这次指令继续。每次只交当前一项，保留手改，视频用审核工作台审片。"

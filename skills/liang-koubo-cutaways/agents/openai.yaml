@@ -1,4 +1,4 @@
 interface:
-  display_name: "liang-koubo-cutaways（第 5 步 · 口播解释性空镜与动画）"
+  display_name: "第 5 步 · 空镜与动画"
   short_description: "实拍、举证与解释动画按段核验，保留已审轨道及手调"
   default_prompt: "请使用 $liang-koubo-cutaways，只做本次指定的解释性空镜与动画。动画偏写实、非卡通，按内容选择具体场景，保留已审图层和现有音轨，标出关键动作落点，不提前配声，交审阅版后停止。"
