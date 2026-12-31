@@ -227,6 +227,26 @@ class Export(unittest.TestCase):
         self.assertLessEqual(abs(r["issues"][0]["at_ms"] - 500), 20)
         self.assertTrue(self.cli(movie, "--srt", srt, "--ocr", self.spec("坏.json", []), code=2)["errors"])
 
+    def test_audio_alignment_modes_reach_export_report(self):
+        base = self.movie("图像.mp4", "blue")
+        movie, voice = self.folder/"试听.mp4", self.folder/"参考.wav"
+        # Use the sample clock in the container, independent of the video encoder.
+        subprocess.run([rewrap.timestamp_tool()[0], "-nostdin", "-v", "error", "-i", base,
+                        "-af", "atrim=end_sample=48000", "-c:v", "copy", "-c:a", "aac",
+                        "-movie_timescale", "48000", movie], check=True)
+        subprocess.run([ffmpeg(), "-nostdin", "-v", "error", "-i", movie, "-vn",
+                        "-af", "atrim=end_sample=48000", voice], check=True)
+        plan = self.spec("对时.json", dict(fps=25, frames=25, music=False, events=[]))
+        args = ("--events", plan, "--voice", voice)
+        strict = self.cli(movie, *args, "--assistant")
+        self.assertEqual(strict["encoding_tail"]["target_samples"], 48000)
+        self.assertNotIn("estimated_alignment", strict)
+        manual = self.cli(movie, *args, "--estimated")
+        self.assertEqual(manual["estimated_alignment"]["target_samples"], 48000)
+        self.assertNotIn("encoding_tail", manual)
+        self.assertIn("--estimated", self.cli(movie, *args, "--assistant", "--estimated", code=2))
+        self.assertIn("--voice", self.cli(movie, "--events", plan, "--estimated", code=2))
+
     def test_mix_failure_or_issue(self):
         movie = self.movie("混音.mp4", "blue", mute=True)
         events = self.spec("动作.json", dict(fps=25, frames=25, events=[dict(id="提示", a=4, b=9)]))

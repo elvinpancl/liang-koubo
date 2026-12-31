@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CUT = ROOT/"skills/liang-koubo/scripts/review_cuts.py"
 MIX = ROOT/"skills/liang-koubo/scripts/check_mix.py"
 sys.path.insert(0,str(CUT.parent))
-from media_tools import ffmpeg
+from media_tools import ffmpeg, timestamp_tool
+import check_mix
 import match_color as color
 from layers import probe
 
@@ -233,17 +235,26 @@ class Checks(unittest.TestCase):
             self.data(timeline.name,dict(fps=25,speed=1,items=[item]))
             self.cli(CUT, movie, "--post", timeline, "--item", "1", fails="剪后帧号")
 
-    def audio(self, name, fx_gain, with_voice=True, extra=False, clip=False, n=48000, bed=0):
+    def audio(self, name, fx_gain, with_voice=True, extra=False, clip=False, n=48000, bed=0,
+              *, levels=None, noise=False):
         path = self.folder/name
         samples = array.array("h")
+        # Optional test tone keyed by 20 ms block, plus repeatable stereo noise to exercise AAC.
+        amplitudes = {j: 32768*10**(level/20) for j, level in (levels or {}).items()}
+        rng = random.Random(7)
         for i in range(n):
             v = int(6000*math.sin(2*math.pi*300*i/48000)) if with_voice else 0
-            fx = int(2000*math.sin(2*math.pi*700*i/48000)) if 9600 <= i < 19200 or extra and i >= 38400 else 0
+            fx = int(5000*math.sin(2*math.pi*700*i/48000)) if 9600 <= i < 19200 or extra and i >= 38400 else 0
             # Independent probe, with fades, a level change and deliberate silence.
             ramp = max(0, min(1, (i-4800)/2400, (38400-i)/2400))
             probe = int((600 if i < 24000 else 1000)*ramp*math.sin(2*math.pi*1100*i/48000))
             value = 32767 if clip and i == 100 else v + fx_gain*fx + bed*probe
-            samples.extend([value, -value])
+            if i//960 in amplitudes:
+                value += round(amplitudes[i//960]*math.sin(2*math.pi*1000*i/48000))
+            if noise:
+                samples.extend([value+rng.randint(-1000,1000), -value+rng.randint(-1000,1000)])
+            else:
+                samples.extend([value, -value])
         if sys.byteorder == "big":
             samples.byteswap()
         with wave.open(str(path), "wb") as w:
@@ -365,6 +376,202 @@ class Checks(unittest.TestCase):
         self.cli(MIX, mix, *args, fails="动作帧无效")
         self.data("events.json", dict(fps=25, events=[dict(event, action=1)]))
         self.assertTrue(any("动作" in r["issue"] for r in self.cli(MIX, mix, *args)["issues"]))
+
+    def test_transient_is_not_a_sustained_mask(self):
+        # Real PCM at 48 kHz. Only adjacent 20 ms speech windows count.
+        def make(name,peak,spans,voice=4400,solo=False):
+            path = self.folder/(name+".wav")
+            buf=array.array("h")
+            for i in range(48000):
+                v=0 if solo else int(voice*math.sin(2*math.pi*300*i/48000))
+                audible=any(48*a <= i < 48*b for a,b in spans)
+                x=int(32767*10**(peak/20)*math.sin(2*math.pi*1000*i/48000)) if audible else 0
+                buf.extend((v+x,-v-x))
+            if sys.byteorder=="big":
+                buf.byteswap()
+            with wave.open(str(path),"wb") as file:
+                file.setparams((2,2,48000,0,"NONE","NONE"))
+                file.writeframes(buf.tobytes())
+            return path
+        src=self.data("短响.json",dict(fps=50,frames=50,music=False,events=[dict(id="e",a=5,b=40)]))
+        def check(name,peak,spans,voice=4400):
+            dry=make("人声",peak,[],voice)
+            result=self.cli(MIX,make(name,peak,spans,voice),"--voice",dry,"--events",src)
+            return result["events"][0],result["issues"]
+        e,flags=check("两次短响",-4,[(120,260),(300,440)])
+        self.assertGreater(e["relative_db"][1],0)
+        self.assertEqual(e["mask_ms"],140)
+        self.assertFalse(flags)
+        e,flags=check("长响",-4,[(120,440)])
+        self.assertEqual(e["mask_ms"],320)
+        self.assertTrue(any("抢字" in r["issue"] and r["at_ms"]==120 for r in flags))
+        e,flags=check("轻声底噪",-4,[(120,460)],voice=200)
+        self.assertEqual(e["mask_ms"],0)
+        self.assertFalse(flags)
+        e,flags=check("偏轻",-22,[(120,320)])
+        self.assertAlmostEqual(e["peak_dbfs"],-22,delta=.02)
+        self.assertTrue(any("偏轻" in r["issue"] for r in flags))
+        stem=make("独立轻声",-22,[(120,320)],solo=True)
+        self.assertTrue(any("偏轻" in r["issue"] for r in self.cli(
+            MIX,make("另测",-22,[(120,320)]),"--effects",stem,"--events",src)["issues"]))
+        # A loud reference must not hide a cue attenuated in the mix itself.
+        result=self.cli(MIX,make("压过头",-22,[(120,320)]),"--voice",make("同轴干声",0,[]),
+                        "--effects",make("偏响参考",-4,[(120,320)],solo=True),"--events",src)
+        self.assertAlmostEqual(result["events"][0]["peak_dbfs"],-22,delta=.02)
+        self.assertTrue(any("偏轻" in r["issue"] for r in result["issues"]))
+        e,flags=check("连续八窗",-4,[(120,280)])
+        self.assertEqual(e["mask_ms"],160)
+        self.assertTrue(any("抢字" in r["issue"] for r in flags))
+
+    def test_peak_excludes_neighbour_and_tail_adjustment_is_explicit(self):
+        mix=self.audio("试听.wav",1)
+        events=self.data("事件.json",dict(fps=25,frames=25,music=False,events=[dict(id="A",a=5,b=10)]))
+        short=self.audio("略短.wav",0,n=47700)
+        self.cli(MIX,mix,"--events",events,"--voice",short,fails="长度不一致")
+        r=self.cli(MIX,mix,"--events",events,"--voice",short,"--estimated")
+        self.assertEqual(r["estimated_alignment"]["trim_samples"]["voice"],-300)
+        self.cli(MIX,mix,"--events",events,"--voice",short,"--estimated","--assistant",fails="手调版")
+        self.cli(MIX,mix,"--events",events,"--voice",self.audio("太短.wav",0,n=44000),
+                 "--estimated",fails="超过一帧")
+        # Loud signal outside the frame interval, but within its first meter block.
+        mono=array.array("h",[600]*48000)
+        mono[4840]=17000
+        path=self.folder/"同窗越界.wav"
+        samples=array.array("h",(v for x in mono for v in (x,x)))
+        if sys.byteorder=="big":
+            samples.byteswap()
+        with wave.open(str(path),"wb") as f:
+            f.setparams((2,2,48000,0,"NONE","NONE"))
+            f.writeframes(samples.tobytes())
+        events=self.data("窗口.json",dict(fps=100,frames=100,music=False,events=[dict(id="A",a=11,b=15)]))
+        event=self.cli(MIX,mix,"--effects",path,"--events",events)["events"][0]
+        self.assertAlmostEqual(event["peak_dbfs"],-34.75,delta=.03)
+
+    def test_only_assistant_gets_one_low_median_notice(self):
+        dry = self.audio("人声.wav", 0)
+        quiet = [-10]*5 + [-3]*3  # median below the line, arithmetic mean above
+        for levels, assistant, expected in [(quiet, True, 1), (quiet, False, 0),
+                                            (quiet[:7], True, 0), ([-8]*8, True, 0), ([-5]*8, True, 0)]:
+            with self.subTest(levels=levels, assistant=assistant):
+                cues = {2*i+1:level for i,level in enumerate(levels)}
+                events = [dict(id=str(j), a=j, b=j+1) for j in cues]
+                plan = self.data("动作.json", dict(fps=50, frames=50, music=False, events=events))
+                mix = self.audio("混音.wav", 0, levels=cues)
+                args = ["--assistant"] if assistant else []
+                r = self.cli(MIX, mix, "--voice", dry, "--events", plan, *args)
+                notices = [x["issue"] for x in r["issues"] if "音效整体偏轻" in x["issue"]]
+                self.assertEqual(len(notices), expected)
+                if expected:
+                    self.assertIn("-10.00 dBFS", notices[0])
+                    self.assertIn("−4 至 −5 dBFS", notices[0])
+
+    def encoded_preview(self, name, dry, filters="anull", offset=None, bitrate="288k"):
+        mp4 = self.folder / (name + ".mp4")
+        # Exact packet lengths need a sample-rate movie timescale. The remuxer may lack x264.
+        subprocess.run([timestamp_tool()[0], "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                        "color=s=100x100:r=60:d=0.6", *(["-itsoffset", str(offset)] if offset else []),
+                        "-i", dry, "-af", filters, "-map", "0:v", "-map", "1:a",
+                        "-c:v", "mjpeg", "-c:a", "aac", "-b:a", bitrate, "-movie_timescale", "48000",
+                        mp4], check=True)
+        return mp4
+
+    def test_clean_aac_residue_is_one_unchecked_note(self):
+        dry = self.audio("参考.wav", 0, n=28800, noise=True)
+        preview = self.encoded_preview("原样编码", dry, bitrate="192k")
+        plan = self.data("无音效.json", dict(fps=60, frames=36, music=False, events=[]))
+        r = self.cli(MIX, preview, "--assistant", "--voice", dry, "--events", plan)
+        self.assertFalse(r["issues"])
+        self.assertEqual(sum("编码前的无损混音" in t for t in r["unchecked"]), 1)
+
+    def test_aac_100_ms_residual_is_timed_but_does_not_fail(self):
+        dry = self.audio("参考.wav", 0, n=28800, noise=True)
+        extra = self.audio("短差异.wav", 0, n=28800, noise=True, levels={j:-6 for j in range(16,21)})
+        preview = self.encoded_preview("短差异", extra, bitrate="192k")
+        plan = self.data("无音效.json", dict(fps=60, frames=36, music=False, events=[]))
+        r = self.cli(MIX, preview, "--assistant", "--voice", dry, "--events", plan)
+        self.assertFalse(r["issues"])
+        notes = [t for t in r["unchecked"] if "有损编码" in t]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("00:00:00.320（100 毫秒）", notes[0])
+        self.assertIn("编码前的无损混音已通过就不用处理", notes[0])
+
+    def test_aac_still_flags_an_unplanned_long_sound_at_its_start(self):
+        dry = self.audio("参考.wav", 0, n=28800, noise=True)
+        extra = self.audio("多一声.wav", 0, n=28800, noise=True, levels={j:-6 for j in range(16,27)})
+        preview = self.encoded_preview("未登记长响", extra, bitrate="192k")
+        plan = self.data("无音效.json", dict(fps=60, frames=36, music=False, events=[]))
+        r = self.cli(MIX, preview, "--assistant", "--voice", dry, "--events", plan)
+        self.assertEqual([e["at_ms"] for e in r["issues"] if "计划外" in e["issue"]], [320])
+
+    def test_lossless_keeps_a_single_weak_window_even_in_m4a(self):
+        dry = self.audio("参考.wav", 0)
+        extra = self.audio("短响.wav", 0, levels={9:-34})
+        plan = self.data("无音效.json", dict(fps=50, frames=50, music=False, events=[]))
+        alac = self.folder/"无损.m4a"
+        subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-i", extra, "-c:a", "alac", alac], check=True)
+        for source in (extra, alac):
+            with self.subTest(source=source):
+                r = self.cli(MIX, source, "--assistant", "--voice", dry, "--events", plan)
+                self.assertEqual([e["at_ms"] for e in r["issues"] if "计划外" in e["issue"]], [180])
+                self.assertFalse(any("有损编码" in t for t in r["unchecked"]))
+
+    def test_lossy_residue_needs_eight_consecutive_full_windows_within_12_db(self):
+        limit = .1 * 10**(-12/20)
+        # A weak window breaks the run. The last run ends at EOF or in a partial window.
+        diffs = [.04, .04, .02] + [limit]*3 + [0] + [limit]*8 + [0] + [.04]*8
+        blocks = [dict(peak=.2, mix=.1, voice=.1, diff=d) for d in diffs]
+        for duration in (460, 470, 480):
+            with self.subTest(duration=duration):
+                rows = blocks[:math.ceil(duration/20)]
+                r = check_mix.inspect(dict(fps=50, music=False, events=[]), rows, duration,
+                                      {"mix":"试听", "voice":"原声"}, lossy=True)
+                self.assertEqual([e["at_ms"] for e in r["issues"]], [140, 320] if duration == 480 else [140])
+                notes = [t for t in r["unchecked"] if "有损编码" in t]
+                self.assertEqual(len(notes), 1)
+                self.assertIn("00:00:00.060（60 毫秒）", notes[0])
+                self.assertNotIn("00:00:00.140", notes[0])
+                self.assertEqual("00:00:00.320（140 毫秒）" in notes[0], duration < 480)
+
+    def test_only_verified_aac_end_padding_is_allowed(self):
+        # 36 frames at 60 fps. The final packet holds 128 valid samples, 896 padding.
+        n = 28800
+        dry = self.audio("原声.wav", 0, n=n)
+        movie = self.encoded_preview("试听", dry)
+        src = self.data("短片.json", dict(fps=60, frames=36, music=False, events=[]))
+        args = ("--assistant", "--events", src, "--voice")
+        report = self.cli(MIX, movie, *args, dry)
+        self.assertAlmostEqual(report["duration_ms"], 600)
+        self.assertEqual(report["encoding_tail"]["padded_samples"], 896)
+        self.assertIn(report["encoding_tail"]["trimmed_samples"], (0, 896))
+        for diff in (-20, 20, 896):
+            bad = self.audio(f"长度{diff}.wav", 0, n=n+diff)
+            self.cli(MIX, movie, *args, bad, fails="长度不一致")
+        short = self.encoded_preview("短了", dry, "atrim=end_sample=28780")
+        self.cli(MIX, short, *args, dry, fails="长度不一致")
+
+    def test_aac_head_offset_is_not_end_padding(self):
+        dry = self.audio("人声.wav", 0, n=28800)
+        src = self.data("时间.json", dict(fps=60, frames=36, music=False, events=[]))
+        args = ("--assistant", "--events", src, "--voice", dry)
+        delayed = self.encoded_preview("偏移", dry, offset=.06)
+        self.cli(MIX, delayed, *args, fails="起点错位")
+        # Even with timestamps reset and the length preserved, a shifted signal must fail.
+        slipped = self.encoded_preview("头部错位", dry, "adelay=40S|40S,atrim=end_sample=28800")
+        self.cli(MIX, slipped, *args, fails="波形错位")
+
+    def test_embedded_cue_is_not_a_second_effect(self):
+        cue = dict(id="original", a=5, b=10, origin="embedded", in_effects_stem=False)
+        plan = dict(fps=25, frames=25, music=False, events=[], embedded=[cue])
+        src = self.data("自带声.json", plan)
+        mix, dry = self.audio("成片.wav", 1), self.audio("人声.wav", 0)
+        params = ("--assistant", "--events", src, "--voice", dry)
+        result = self.cli(MIX, mix, *params)
+        self.assertFalse(result["issues"])
+        self.assertIn("画面原声", "".join(result["unchecked"]))
+        duplicate = self.cli(MIX, mix, *params, "--effects", self.audio("又加一次.wav", 1, False))
+        self.assertTrue(any("独立音效轨在计划外" in e["issue"] for e in duplicate["issues"]))
+        self.data("自带声.json", dict(plan, embedded=[dict(cue, b=30)]))
+        self.cli(MIX, mix, *params, fails="帧段越界")
 
     def test_music_and_actions(self):
         dry = self.audio("人声.wav", 0)

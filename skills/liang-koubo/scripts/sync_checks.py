@@ -59,9 +59,13 @@ def compare_text(root, item, cues, spoken, edit_map=None):
     if timeline.quantities(source) != timeline.quantities(actual):
         issues.append("字幕与保留字的数字或单位不符，请核对口语换写")
     expected, received = ([s for _,s in timeline.marked(t)] for t in (source, actual))
-    if expected != received:
+    # ASR 的字母大小写不能证明漏字。指定专名原样核对，保留数字和单位检查。
+    def letters(tokens):
+        return [c.lower() if c.isascii() and c.isalpha() else c for c in tokens]
+    left, right = letters(expected), letters(received)
+    if left != right:
         owners = [i for i, line in enumerate(spoken) for s in timeline.marked(line)]
-        for tag, a, b, c, d in difflib.SequenceMatcher(None, expected, received, autojunk=False).get_opcodes():
+        for tag, a, b, c, d in difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes():
             if tag == "equal":
                 continue
             i = owners[min(c,len(owners)-1)] if owners else 0

@@ -58,6 +58,14 @@ class Checks(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return "\n".join(check_srt.check("1\n00:00:00,000 --> 00:00:"+end+"\n"+text,"测试",**options))
 
+    def test_spoken_letters_allow_display_case_only(self):
+        opts = self.project("请用DemoLab检查3次")
+        self.assertFalse(self.check("请用DemoLAB检查3次",**opts))
+        self.assertIn("保留字",self.check("请用DemoLA检查3次",**opts))
+        self.assertIn("保留字",self.check("请用DemoLAG检查3次",**opts))
+        self.assertIn("数字",self.check("请用DemoLAB检查4次",**opts))
+        self.assertIn("大小写",self.check("请用DemoLab检查3次",phrases=["DemoLAB"],**opts))
+
     def test_kept_text_and_tail(self):
         args = self.project("不建议投入3万元")
         self.assertFalse(self.check("不建议投入3万元",**args))

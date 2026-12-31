@@ -13,7 +13,7 @@
 | [3 · 字幕](skills/liang-koubo-captions/SKILL.md) | 对齐剪后人声，按语义断句，核对专名和数字，保留可编辑字幕。 |
 | [4 · 花字](skills/liang-koubo-effects/SKILL.md) | 先在同段视频里选花字风格，再跟着口播出字，按需加顶部细进度条。 |
 | [5 · 空镜与动画](skills/liang-koubo-cutaways/SKILL.md) | 单独选解释方式。比较实拍、截图或动画，选定后按内容搭配。 |
-| [6 · 声音设计](skills/liang-koubo-sound/SKILL.md) | 按动作配音效。你选定音乐后才加，保留手调，交试听和可调分轨。 |
+| [6 · 声音设计](skills/liang-koubo-sound/SKILL.md) | 按主动作配音效、给附带动作留白，优先沿用你留过的声音。音乐由你选，交试听和可调分轨。 |
 | [7 · 成片导出](skills/liang-koubo-export/SKILL.md) | 导出视频和同版字幕，检查黑屏、卡顿、画面、字幕和声音。 |
 | [8 · 审核工作台](skills/liang-koubo-review/SKILL.md) | 打开已有视频，同帧对比选款、逐帧圈注、串看镜头，按批注定位返修。 |
 
