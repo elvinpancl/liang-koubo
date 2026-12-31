@@ -13,7 +13,7 @@
 | [3 · 字幕](skills/liang-koubo-captions/SKILL.md) | 对齐剪后人声，按语义断句，核对专名和数字，保留可编辑字幕。 |
 | [4 · 花字](skills/liang-koubo-effects/SKILL.md) | 先在同段视频里选花字风格，再跟着口播出字，按需加顶部细进度条。 |
 | [5 · 空镜与动画](skills/liang-koubo-cutaways/SKILL.md) | 单独选解释方式。比较实拍、截图或动画，选定后按内容搭配。 |
-| [6 · 声音设计](skills/liang-koubo-sound/SKILL.md) | 按动作配音效。你来选曲，AI 分段混音，保留你手调的声音。 |
+| [6 · 声音设计](skills/liang-koubo-sound/SKILL.md) | 按动作配音效。你选定音乐后才加，保留手调，交试听和可调分轨。 |
 | [7 · 成片导出](skills/liang-koubo-export/SKILL.md) | 导出视频和同版字幕，检查黑屏、卡顿、画面、字幕和声音。 |
 | [8 · 审核工作台](skills/liang-koubo-review/SKILL.md) | 打开已有视频，同帧对比选款、逐帧圈注、串看镜头，按批注定位返修。 |
 
@@ -47,8 +47,8 @@ DISABLE_TELEMETRY=1 npx skills add elvinpancl/liang-koubo -a claude-code --skill
 也可以[下载 ZIP](https://github.com/elvinpancl/liang-koubo/archive/refs/heads/main.zip)。把 `skills/` 下的 [总入口](skills/liang-koubo/SKILL.md)、7 个剪辑分步和[审核工作台](skills/liang-koubo-review/SKILL.md)一起放进项目的 `.agents/skills/`（Codex）或 `.claude/skills/`（Claude Code）。已有手改先保留。重新打开项目后，可用 `liang-koubo` 开始剪辑，用 `liang-koubo-review` 直接审片。只需审片时，把安装命令末尾的 `'liang-koubo*'` 换成 `liang-koubo-review` 即可。
 
 - 文字稿可直接处理。从音视频生成词级时间戳需本地转写工具及模型，见[文字处理](skills/liang-koubo-script/SKILL.md)。
-- 视频处理建议使用 Python 3.12、Pillow、NumPy、FFmpeg 和 ffprobe。完整流程面向 macOS，识字和人脸检测依赖 Vision，透明轨与实物动画用到系统框架和 clang、clang++。
-- 剪映、字体、音乐、美颜预设和收藏音效需自行准备。请核对[界面操作与授权](skills/liang-koubo/references/界面操作_脱敏版.md)。[剪映连接器](skills/liang-koubo/references/剪映连接器.md)为可选项，提交素材或消耗积分前先确认授权。
+- 视频处理建议使用 Python 3.12、Pillow、NumPy、FFmpeg 和 ffprobe。工具从 `FFMPEG`、`FFPROBE` 环境变量、PATH、Homebrew 或剪映自带目录查找。还原原生导出时间戳需支持 `setts`。完整流程面向 macOS，识字和人脸检测依赖 Vision，透明轨与实物动画用到系统框架和 clang、clang++。
+- 剪映、字体、音乐、美颜预设和收藏音效需自行准备。没有兼容草稿模板或登记工具时，按[声音设计](skills/liang-koubo-sound/SKILL.md)手动导入分轨。请核对[界面操作与授权](skills/liang-koubo/references/界面操作_脱敏版.md)。[剪映连接器](skills/liang-koubo/references/剪映连接器.md)为可选项，提交素材或消耗积分前先确认授权。
 - [画幅与布局](skills/liang-koubo/references/画幅与布局.md) · [实物动画示例](skills/liang-koubo-cutaways/assets/physical/README.md) · [动作预览](skills/liang-koubo-cutaways/assets/physical/动作一览.jpg)
 
 </details>
@@ -61,6 +61,8 @@ DISABLE_TELEMETRY=1 npx skills add elvinpancl/liang-koubo -a claude-code --skill
 ```sh
 python3 -B scripts/test-koubo.py --media
 python3 -B scripts/test-koubo-canvas.py --media
+python3 -B scripts/test-koubo-pauses.py
+python3 -B scripts/test-koubo-edges.py --media
 python3 -B scripts/test-koubo-motion.py --media
 python3 -B scripts/test-koubo-footage.py --media
 python3 -B scripts/test-koubo-scene.py --media

@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -23,10 +24,10 @@ def box(t="不建议", y=.75):
 
 class Checks(unittest.TestCase):
     def setUp(self):
-        scratch = ROOT/"制作过程/临时/speech"
+        scratch = Path(os.getenv("KOUBO_TEST_DIR",ROOT/"制作过程/临时"))/"speech"
         scratch.mkdir(parents=True, exist_ok=True)
         def cleanup():
-            for d in (scratch, scratch.parent, scratch.parent.parent):
+            for d in ([scratch] if os.getenv("KOUBO_TEST_DIR") else [scratch, scratch.parent, scratch.parent.parent]):
                 try:
                     d.rmdir()
                 except OSError:
@@ -198,7 +199,7 @@ class Checks(unittest.TestCase):
             return [dict(ms=t,items=[box("核验"),box("test@example.org",.13)]) for t in times]
         samples=[dict(ms=500,items=[box("核验"),box("Bearer",.26),dict(box("examplesecret",.26),x=.66)])]
         def zoom(times,*_):
-            return {t:([[box("/Users/sample/Documents",.20)],[box("核对")]],None) for t in times}
+            return {t:([[box("/home/example/Documents",.20)],[box("核对")]],None) for t in times}
         issues=sync_checks.inspect_frames(samples,[(0,1000,"核对")],(.6,.9),retry=extra,
                                           recheck=zoom,visual=visual)
         self.assertFalse(issues)

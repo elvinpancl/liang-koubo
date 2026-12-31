@@ -436,6 +436,8 @@ def audit(a):
             warn(math.floor(start*fps/1000),f"静音约 {end-start} 毫秒，核对气口和尾音")
     if a.events:
         params=[path,"--events",a.events]
+        if a.assistant:
+            params.append("--assistant")
         for key in ("voice","music","effects"):
             if getattr(a,key):
                 params.extend(["--"+key,getattr(a,key)])
@@ -447,6 +449,8 @@ def audit(a):
             report["sound"]=result["events"]
             report["music_segments"]=result["music_segments"]
             report["music"]=result["music"]
+            report["levels"]={k:result[k] for k in ("integrated_lufs", "true_peak_dbtp",
+                                                    "true_peak_at_ms", "assistant_mix")}
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as e:
             report["errors"].append(f"混音检查未完成，{e}")
     else:
@@ -493,11 +497,14 @@ def main():
     cli.add_argument("--listen",action="store_true",help="按审定剪辑顺序复听原片转写")
     cli.add_argument("--term",action="append",default=[],help="人名或产品名，同音也提示")
     cli.add_argument("--dry-words",type=Path,help="同时间线未混音乐的词戳")
+    cli.add_argument("--assistant",action="store_true",help="助手新混音检查 −1 dBTP 上限，须配 --events。手调版不加")
     for key in ("project","srt","ocr","words","exceptions","events","voice","music","effects","html"):
         cli.add_argument("--"+key,type=Path)
     a=cli.parse_args()
     if a.edit_map and not a.project:
         cli.error("插入段映射需要原项目与条目")
+    if a.assistant and not a.events:
+        cli.error("助手混音核验须配 --events，没用音效时传含空事件列表的声音表")
     if (a.project is None)!=(a.item is None) or ((a.voice or a.music or a.effects) and not a.events) or (
             (a.words or a.exceptions or a.dry_words or a.listen or a.term) and not a.srt) or (a.exceptions and not a.project):
         cli.error("项目配条目，人声、配乐与音效参考轨配事件表，词戳配字幕，换写还需审定项目")

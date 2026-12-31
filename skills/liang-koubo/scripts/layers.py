@@ -16,12 +16,7 @@ import tempfile
 sys.dont_write_bytecode = True
 import motion
 
-FF = [os.getenv("FFMPEG", "ffmpeg"), "-nostdin", "-v", "error", "-xerror"]
-PROBE = os.getenv("FFPROBE") or shutil.which("ffprobe")
-if not PROBE:
-    bundled = Path("/Applications/VideoFusion-macOS.app/Contents/Resources/ffprobe")
-    if bundled.is_file():
-        PROBE = str(bundled)
+from media_tools import FF, PROBE
 
 
 def need(test, message):

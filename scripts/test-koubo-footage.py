@@ -232,13 +232,13 @@ class TestFootage(unittest.TestCase):
             self.assertIn("candle", bad.stderr)
 
     def test_sensitive_scan_offline(self):
-        for value in ("Alice@sample.org","13812345678","/Users/tester/工作","Bearer examplesecret",
+        for value in ("Alice@sample.org","13812345678","/home/example/工作","Bearer examplesecret",
                       "110101199001010010"):
             self.assertNotIn(value, f.redact(value))
 
     @unittest.skipUnless(MEDIA, '启用 --media')
     def test_local(self):
-        base = ROOT/'制作过程/临时/footage'
+        base = Path(os.getenv("KOUBO_TEST_DIR", ROOT/"制作过程/临时"))/"footage"
         base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=base) as tmp, chdir(tmp):
             src = Path('练习.mp4')

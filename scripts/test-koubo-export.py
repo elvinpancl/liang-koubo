@@ -1,5 +1,7 @@
 """第 7 步合成媒体回归。不访问剪映、网络或项目原片。"""
+import hashlib
 import json
+from fractions import Fraction
 import os
 from pathlib import Path
 import subprocess
@@ -9,13 +11,16 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"skills/liang-koubo/scripts"))
+from media_tools import ffmpeg
+import rewrap
 AUDIT = ROOT / "skills/liang-koubo-export/scripts/audit_export.py"
 LAYERS = ROOT / "skills/liang-koubo/scripts/layers.py"
 
 
 class Export(unittest.TestCase):
     def setUp(self):
-        base = ROOT / "制作过程/临时/export-test"
+        base = Path(os.getenv("KOUBO_TEST_DIR", ROOT/"制作过程/临时"))/"export-test"
         base.mkdir(parents=True, exist_ok=True)
         self.addCleanup(lambda: base.rmdir() if base.exists() and not any(base.iterdir()) else None)
         tmp = tempfile.TemporaryDirectory(dir=base)
@@ -27,11 +32,114 @@ class Export(unittest.TestCase):
         file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
         return file
 
+    def test_native_packet_grid_and_audio(self):
+        for i, (fps, frames, bframes) in enumerate((("30000/1001",60,0), ("25",50,2), ("60000/1001",120,2))):
+            src=self.folder/f"原生 {i}.mov"
+            dest=self.folder/f"新封装 {i}.mp4"
+            subprocess.run([ffmpeg(),"-nostdin","-v","error","-f","lavfi","-i",
+                f"testsrc2=size=144x108:rate={fps}:duration=2","-f","lavfi","-i",
+                "sine=frequency=510:sample_rate=44100:duration=2","-c:v","libx264","-bf",str(bframes),
+                "-c:a","aac","-video_track_timescale","600",src],check=True)
+            data=rewrap.rewrap(src,dest,Fraction(fps),frames)
+            self.assertEqual(data["decode_offset_frames"],bframes)
+            self.assertEqual(data["frames"],frames)
+            self.assertLessEqual(data["max_rounding_ms"],.834)
+            self.assertTrue(dest.is_file())
+            with self.assertRaisesRegex(ValueError,"覆盖"):
+                rewrap.rewrap(src,dest,Fraction(fps),frames)
+            bad=self.folder/"拒绝.mp4"
+            with self.assertRaisesRegex(ValueError,"帧数"):
+                rewrap.rewrap(src,bad,Fraction(fps),frames+1)
+            with self.assertRaisesRegex(ValueError,"帧率|时长|解码"):
+                rewrap.rewrap(src,bad,Fraction(24))
+            self.assertFalse(bad.exists())
+
+    def test_timestamp_resolver_uses_one_capable_binary(self):
+        tools = ffmpeg.__globals__
+        legacy, compatible = [self.folder / name for name in ("legacy", "compatible")]
+        for p in (legacy, compatible):
+            p.touch()
+        required = {"-pts", "-dts", "-duration", "-time_base"}
+        available = {legacy: {"muxers": {"mp4", "streamhash"}}, compatible: {
+            "muxers": {"mp4", "wav"}, "setts": required.copy()}}
+        def capabilities(path, name, mtime, kind="muxers"):
+            return available[path].get(kind, set())
+        with patch.dict(tools, {"_paths": lambda _: iter(available), "_capabilities": capabilities}):
+            self.assertEqual(ffmpeg(), legacy)
+            self.assertEqual(rewrap.timestamp_tool(), (compatible, False, False))
+            available[compatible]["muxers"].add("streamhash")
+            available[compatible]["setts"].add("-prescale")
+            self.assertEqual(rewrap.timestamp_tool(), (compatible, True, True))
+            available[compatible]["setts"].remove("-time_base")
+            with self.assertRaisesRegex(OSError, "setts"):
+                rewrap.timestamp_tool()
+
+    def test_packet_fallback_checks_offsets_bytes_and_both_streams(self):
+        movie = self.folder / "test.mov"
+        movie.write_bytes(b"V1A1V2")
+        def packet(pos, payload):
+            return dict(pos=str(pos), size=str(len(payload)),
+                        data_hash="SHA256:"+hashlib.sha256(payload).hexdigest())
+        video = [packet(0, b"V1"), packet(4, b"V2")]
+        audio = [packet(2, b"A1")]
+        media = (None, None, video, audio)
+        self.assertEqual(rewrap.packet_hashes(movie, media),
+                         (hashlib.sha256(b"V1V2").digest(), hashlib.sha256(b"A1").digest()))
+        movie.write_bytes(b"V1B1V2")
+        with self.assertRaisesRegex(ValueError,"逐包字节"):
+            rewrap.packet_hashes(movie, media)
+        audio[0]["pos"] = "5"
+        with self.assertRaisesRegex(ValueError,"范围"):
+            rewrap.packet_hashes(movie, media)
+
+    def test_reject_reordered_frames_and_changed_sound(self):
+        packets=[dict(pts=n*10,dts=(i-1)*10,duration=10,flags="__",data_hash=str(i),size=100)
+                 for i,n in enumerate((0,2,1,3))]
+        fps=Fraction(60)
+        order,offset,_=rewrap.grid(packets,"1/600",fps)
+        self.assertEqual((order,offset),([0,2,1,3],1))
+        video=dict(avg_frame_rate="60/1",time_base="1/600",duration_ts=40)
+        original=(video,{},packets,[dict(pts=0,duration=61)])
+        with self.assertRaisesRegex(ValueError,"音频包"):
+            rewrap.validate(original,(video,{},packets,[dict(pts=0,duration=1024)]),fps,order,offset)
+        with self.assertRaisesRegex(ValueError,"显示顺序"):
+            rewrap.validate(original,original,fps,sorted(order),offset)
+        with self.assertRaisesRegex(ValueError,"内容变化"):
+            rewrap.validate(original,(video,{},[dict(p,data_hash="x") for p in packets],original[3]),fps,order,offset)
+        with self.assertRaisesRegex(ValueError,"空缺或重复"):
+            rewrap.grid(packets[:3]+[dict(packets[-1],pts=20)],"1/600",fps)
+        with self.assertRaisesRegex(ValueError,"显示时间"):
+            rewrap.grid(packets[:3]+[dict(packets[-1],pts=31)],"1/600",fps)
+
+    def test_exact_frame_grid_has_no_spare_tick(self):
+        packets=[dict(pts=i*10,dts=(i-1)*10,duration=10,flags="__") for i in range(4)]
+        for field,delta,reason in (("dts",1,"解码"),("duration",-1,"时长"),("duration",1,"时长")):
+            with self.subTest(field=field,delta=delta):
+                bad=[dict(p) for p in packets]
+                bad[2][field]+=delta
+                with self.assertRaisesRegex(ValueError,reason):
+                    rewrap.grid(bad,"1/600",Fraction(60))
+
+    def test_one_decoding_clock_for_the_whole_movie(self):
+        # The measured 1/600 exports round the initial -20.02 ticks to -20 first.
+        fps=Fraction(60000,1001)
+        step=Fraction(1001,100)
+        def packets(start):
+            return [dict(pts=round(i*step), dts=round(start+i*step), duration=10,flags="__")
+                    for i in range(200)]
+        absolute,relative=packets(-2*step),packets(-20)
+        for rows in (absolute,relative):
+            order,delay,error=rewrap.grid(rows,"1/600",fps)
+            self.assertEqual((order,delay),(list(range(200)),2))
+            self.assertAlmostEqual(error,1000/1200)
+        with self.assertRaisesRegex(ValueError,"解码"):
+            rewrap.grid(absolute[:100]+relative[100:],"1/600",fps)
+
     def movie(self, name, color, *, defects=False, silent_track=False, rate=48000,
               channels=2, seconds=1, vf=None, mute=False):
         path = self.folder / name
         seconds = 3 if defects else seconds
-        args = [os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+        args = [ffmpeg(), "-v", "error", "-nostdin", "-f", "lavfi", "-i",
                 f"color=c={color}:s=72x128:r=25:d={seconds}"]
         if not silent_track:
             args += ["-f", "lavfi", "-i", f"sine=sample_rate={rate}:duration={seconds}",
@@ -93,6 +201,12 @@ class Export(unittest.TestCase):
         self.assertEqual([e["action"] for e in result["sound"]],[4])
         self.assertEqual([e["a"] for e in result["music_segments"]],[0,16])
         self.assertFalse(result["music"]["reference"])
+        self.assertFalse(result["levels"]["assistant_mix"])
+        assistant = self.cli(movie,"--events",src,"--assistant")
+        self.assertTrue(assistant["levels"]["assistant_mix"])
+        self.assertEqual(assistant["levels"]["true_peak_dbtp"],result["levels"]["true_peak_dbtp"])
+        self.assertLess(assistant["levels"]["true_peak_dbtp"],-1)
+        self.assertIn("--events",self.cli(movie,"--assistant",code=2))
         spec["music_segments"][-1]["b"]=26
         self.assertIn("配乐段","".join(self.cli(movie,"--events",self.spec(src.name,spec),code=2)["errors"]))
 
@@ -270,7 +384,7 @@ class Export(unittest.TestCase):
         srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n注意这一步\n",encoding="utf8")
         def box(t,y,x=.1,w=.5):
             return dict(t=t,x=x,y=y,w=w,h=.04)
-        values=["138 1234 5678","11010519491231002X","test@example.org","sk-abcdefghij","/Users/demo/private"]
+        values=["138 1234 5678","11010519491231002X","test@example.org","sk-abcdefghij","/home/example/private"]
         frames=[dict(ms=400,items=[box("注意这一步",.74),*(box(t,.04+i*.09) for i,t in enumerate(values))])]
         report=self.cli(movie,"--srt",srt,"--ocr",self.spec("全屏.json",frames),code=1)
         self.assertEqual(len(report["issues"]),5)
@@ -289,7 +403,7 @@ class Export(unittest.TestCase):
 
     def test_continuous_privacy_uses_first_and_last_sample(self):
         movie=self.movie("连续录屏.mp4","blue")
-        values=["138 1234 5678","11010519491231002X","test@example.org","sk-abcdefghij","/Users/demo/private"]
+        values=["138 1234 5678","11010519491231002X","test@example.org","sk-abcdefghij","/home/example/private"]
         def sample(ms,words):
             return dict(ms=ms,items=[dict(t=t,x=.1,y=.08+i*.09,w=.5,h=.04) for i,t in enumerate(words)])
         frames=[sample(t,values if t<600 else values[1:]) for t in (0,200,400,600)]
@@ -335,7 +449,7 @@ class Export(unittest.TestCase):
 
     def test_doubled_main_video(self):
         video = self.folder/"主讲降帧.mp4"
-        subprocess.run([os.getenv("FFMPEG","ffmpeg"),"-nostdin","-v","error","-f","lavfi","-i",
+        subprocess.run([ffmpeg(),"-nostdin","-v","error","-f","lavfi","-i",
                         "testsrc2=s=144x256:r=30:d=2","-f","lavfi","-i","sine=duration=2:sample_rate=48000",
                         "-ac","2","-c:a","aac","-vf","fps=60","-colorspace","bt709",
                         "-c:v","libx264","-crf","10",video],check=True)
@@ -351,7 +465,7 @@ class Export(unittest.TestCase):
         sys.path.insert(0, str(LAYERS.parent))
         import sync_checks
         source = self.folder/"实画 复认.mp4"
-        subprocess.run([os.getenv("FFMPEG","ffmpeg"),"-nostdin","-v","error","-f","lavfi","-i",
+        subprocess.run([ffmpeg(),"-nostdin","-v","error","-f","lavfi","-i",
                         "color=c=navy:s=360x640:r=12:d=5","-vf",
                         "drawbox=x=96:y=480:w=168:h=19:c=white:t=fill:enable='lt(t,4)',"
                         "drawbox=x=110:y=480:w=140:h=19:c=white:t=fill:enable='gte(t,4)'",
@@ -456,7 +570,7 @@ class Export(unittest.TestCase):
                "--id","s2","--source",original,"--out",preview,"--context","0.4"]
         subprocess.run(cmd,check=True)
         self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0)
-        raw=subprocess.check_output([os.getenv("FFMPEG","ffmpeg"),"-v","error","-i",preview,
+        raw=subprocess.check_output([ffmpeg(),"-v","error","-i",preview,
                "-map","0:v:0","-vf","scale=4:4","-pix_fmt","rgb24","-f","rawvideo","-"])
         self.assertEqual(len(raw),45*48)
         self.assertEqual([i for i in range(45) if raw[i*48+2]-raw[i*48]>100],list(range(10,35)))

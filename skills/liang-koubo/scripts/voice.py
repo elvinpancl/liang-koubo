@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from media_tools import ffmpeg
 
 sys.dont_write_bytecode = True
 
@@ -100,7 +101,7 @@ def transcribe(video, root, models):
     from funasr import AutoModel
     with temporary(root) as d:
         audio = str(Path(d)/"voice.wav")
-        subprocess.run([os.environ.get("LIANG_FFMPEG", "ffmpeg"), "-nostdin", "-v", "error",
+        subprocess.run([ffmpeg(), "-nostdin", "-v", "error",
                         "-i", str(video.resolve(strict=True)), "-map", "0:a:0", "-ac", "1",
                         "-ar", "16000", "-c:a", "pcm_s16le", audio], check=True)
         model = AutoModel(model=str(paths[0][0].resolve()), vad_model=str(paths[1][0].resolve()),
@@ -129,7 +130,7 @@ def frames(video, times, root=None, *, reader=None):
     if reader is None and sys.platform != "darwin":
         raise ValueError("本地画面识别需 macOS Vision，也可传已有 --ocr 数据")
     path = str(video.resolve(strict=True))
-    ff = os.getenv("LIANG_FFMPEG") or os.getenv("FFMPEG", "ffmpeg")
+    ff = ffmpeg()
     for offset in range(0, len(times), 20):
         batch = times[offset:offset+20]
         with tempfile.TemporaryDirectory(prefix="koubo-ocr-") as folder:

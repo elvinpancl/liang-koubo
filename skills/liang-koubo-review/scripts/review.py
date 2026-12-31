@@ -5,7 +5,6 @@ from collections import defaultdict
 from fractions import Fraction
 import hashlib
 import json
-import shutil
 import math
 import os
 from pathlib import Path
@@ -16,12 +15,8 @@ import tempfile
 from urllib.parse import quote, unquote
 
 sys.dont_write_bytecode = True
-FF = [os.getenv("FFMPEG", "ffmpeg"), "-nostdin", "-v", "error", "-xerror"]
-PROBE = os.getenv("FFPROBE") or shutil.which("ffprobe")
-if not PROBE:
-    bundled = Path("/Applications/VideoFusion-macOS.app/Contents/Resources/ffprobe")
-    if bundled.is_file():
-        PROBE = str(bundled)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from media_tools import FF, PROBE
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets/review"
 STAGES = {"review": "独立审片", "cut": "02  无字粗剪", "captions": "03  口播字幕", "sample": "04  花字选样",
@@ -210,11 +205,22 @@ def marks(src, path, meta):
     for row in report.get("candidates",[]):
         why="、".join(row.get("listen_only",[]))
         if row.get("frames") and not why:
-            pause(row["pause_ms"],"建议收短 · 复听前后两端",row["frames"])
+            if row.get("kind")=="未对稿":
+                label="未对稿 · 仅复听，先核原话和词戳"
+            else:
+                target = f'试留 {row["target_ms"]} 毫秒' if row.get("target_ms") else ""
+                label=" · ".join(filter(None, ("建议收短",row.get("kind"),target,
+                                             row.get("review") or "复听前后两端")))
+            pause(row["pause_ms"],label,row["frames"])
         else:
             pause(row["quiet_ms"],"仅复听"+(" · "+why if why else ""))
-    for pair in report.get("remaining_ms",[]):
-        pause(pair,"剪后停顿 · 复听是否自然")
+    details = report.get("remaining_details", [])
+    for i, pair in enumerate(report.get("remaining_ms",[])):
+        detail = details[i] if i < len(details) else {}
+        if detail.get("quiet_ms") != pair:
+            detail = {}
+        tags = [detail.get("kind") or "复听是否自然", *detail.get("listen_only", []), detail.get("context")]
+        pause(pair, "剪后停顿 · " + " · ".join(dict.fromkeys(filter(None,tags))))
     words = []
     if report.get("words") and any("show" not in c for p in report.get("parts", []) for c in p.get("cues", [])):
         words = json.loads((src.parent / report["words"]).read_text(encoding="utf-8-sig"))
@@ -523,18 +529,24 @@ def validated_notes(doc, clips):
     return rows
 
 
-def compare_exports(previous, doc, clips):
-    """Match exact content, range and geometry within one revision. Never merge missing notes."""
+def compare_exports(previous, doc, clips, delivered=(), withdrawn=()):
+    """Compare same-revision exports, retaining outstanding requests outside the new snapshot."""
     need(previous.stat().st_size <= MAX_NOTES_BYTES, "上次批注包过大")
     old = json.loads(previous.read_text(encoding="utf-8-sig"))
     need(all(old[k] == doc[k] for k in ("schema", "review", "stage", "media")),
          "只能比较同一审片版的两次导出，换版后请按原话和画面重新定位")
+    def anchor(r):
+        return fingerprint([r[k] for k in ("clip","a","b","frame","kind","shapes")])
     def key(r):
-        return fingerprint([r[k] for k in ("clip","a","b","frame","kind","text","shapes")])
+        return anchor(r), r["text"], r.get("draft",False)
     def pos(r):
         return dict(id=r["id"], clip=r["clip"], frame=r["frame"], timecode=timecode(clips[r["clip"]],r["frame"]))
     pending = defaultdict(list)
-    for row in reversed(validated_notes(old, clips)):
+    prior = validated_notes(old, clips)
+    closed = set(delivered) | set(withdrawn)
+    need(not set(delivered).intersection(withdrawn), "同一条旧意见不能同时填已交付和已撤回")
+    need(closed <= {row["id"] for row in prior}, "请用上份导出里已交付或用户明确撤回的编号")
+    for row in reversed(prior):
         pending[key(row)].append(row)
     pairs, current = [], []
     for row in doc["notes"]:
@@ -544,10 +556,45 @@ def compare_exports(previous, doc, clips):
             pairs.append(dict(previous=before["id"], current=row["id"],
                               was=before["status"], now=row["status"]))
         else:
-            current.append(pos(row))
-    return dict(matched=pairs, current_unmatched=current,
-                previous_unmatched=[pos(r) for group in pending.values() for r in group],
-                guidance="未匹配项可能是新增、改写、移动或删除。只按本次原话处理，旧项不自动恢复。")
+            current.append(row)
+    unmatched = {r["id"] for group in pending.values() for r in group}
+    missing = [r for r in prior if r["id"] in unmatched]
+    # A unique, same-anchor extension retains the prior request in the new text.
+    # Neither a recycled display number nor two different notes on a frame are a match.
+    fresh, old_at, amended = defaultdict(list), defaultdict(list), []
+    for row in current:
+        fresh[anchor(row)].append(row)
+    for row in missing:
+        old_at[anchor(row)].append(row)
+    updated_old, updated_new = set(), set()
+    for at, entries in old_at.items():
+        for before in entries:
+            prefix = before["text"].strip()
+            if not prefix:
+                continue
+            more = [r for r in fresh[at] if not r.get("draft") and r["text"].strip().startswith(prefix)]
+            if len(more) != 1:
+                continue
+            after = more[0]
+            if sum(bool(e["text"].strip()) and after["text"].strip().startswith(e["text"].strip())
+                   for e in entries) != 1:
+                continue
+            amended.append(dict(previous=before["id"],current=after["id"],frame=after["frame"]))
+            updated_old.add(before["id"])
+            updated_new.add(after["id"])
+    missing = [r for r in missing if r["id"] not in updated_old]
+    carry = []
+    for row in missing:
+        if row["id"] in closed or row["status"] != "open" or row.get("draft"):
+            continue
+        carry.append(dict(row, timecode=pos(row)["timecode"], action="仍需处理"))
+    return dict(matched=pairs, amended=amended,
+                current_unmatched=[pos(r) for r in current if r["id"] not in updated_new],
+                previous_unmatched=[pos(r) for r in missing],
+                previous_source=str(previous), still_pending=carry,
+                delivered=sorted(set(delivered)), withdrawn=sorted(set(withdrawn)),
+                guidance="前次已要求改且未交付的意见，本次未出现仍需处理，回复点名。"
+                         "比对时段、原话和圈注，改写按最新要求。不凭编号推断，已交付、明确撤回或仅草稿的不重做。")
 
 
 def read_feedback(a):
@@ -562,6 +609,14 @@ def read_feedback(a):
     historical = board is not current
     clips = {c["id"]:c for c in board["clips"]}
     rows = validated_notes(doc, clips)
+    delivered, withdrawn = getattr(a,"delivered",[]), getattr(a,"withdrawn",[])
+    comparison = None
+    if getattr(a, "previous", None):
+        comparison = compare_exports(a.previous, doc, clips, delivered, withdrawn)
+    else:
+        need(not delivered and not withdrawn, "标注已交付或撤回须用 --previous 指定上一份")
+    closed = {pair["current"] for pair in comparison["matched"]
+              if pair["previous"] in delivered or pair["previous"] in withdrawn} if comparison else set()
     jobs, visited = [], {}
     chosen = selected_style(doc, clips)
     if chosen is not None:
@@ -569,7 +624,10 @@ def read_feedback(a):
         ok = path.is_file() and digest(path) == clips[chosen]["sha256"]
         need(ok or historical, "所选样片已更换，请核对选款时的版本。")
         visited[chosen] = path if ok else None
-    for row in rows:
+    # Check media for carried notes too, even when the new export is empty. Keep
+    # both namespaces separate since the new snapshot may reuse old note numbers.
+    carried = comparison["still_pending"] if comparison else []
+    for row, previous in [(r, False) for r in rows] + [(r, True) for r in carried]:
         i = row["clip"]
         clip = clips[i]
         if i not in visited:
@@ -577,8 +635,8 @@ def read_feedback(a):
             verified=media.is_file() and digest(media) == clip["sha256"]
             need(verified or historical, f"第 {i} 条视频版本已变，先比对原审片版与新时间线，不能套用批注")
             visited[i] = media if verified else None
-        if a.all or row["status"] == "open":
-            jobs.append((row, clip, visited[i]))
+        if previous or a.all or (row["status"] == "open" and row["id"] not in closed):
+            jobs.append((row, clip, visited[i], previous))
     jobs.sort(key=lambda j:(j[0]["clip"],j[0]["a"],j[0]["frame"]))
     result = dict(review=board["id"], stage=board["stage"], source=str(src),
                   revision=board.get("revision",1),current_review=current["id"],
@@ -589,17 +647,18 @@ def read_feedback(a):
         result["style_choice"] = None if chosen is None else dict(
             layer=STYLE_LAYERS[board["stage"]], clip=chosen, code=clips[chosen]["styleCode"],
             name=clips[chosen]["name"], current=not historical, verified=bool(visited[chosen]))
-    if getattr(a, "previous", None):
-        result["comparison"] = compare_exports(a.previous, doc, clips)
+    if comparison is not None:
+        comparison["still_pending"] = []
+        result["comparison"] = comparison
     if historical:
         result["warning"]=(f'这是旧版 V{result["revision"]}「{board["title"]}」的批注。'
                            '以下均为旧版帧号和圈注，须按原话和画面在新版重新定位，禁止直接套用。')
     renders = defaultdict(lambda: defaultdict(list))
-    if a.frames and any(path for _,_,path in jobs):
+    if a.frames and any(path for _,_,path,_ in jobs):
         need(not a.frames.exists() or a.frames.is_dir() and not any(a.frames.iterdir()),
              "圈注输出请用新的空目录，不能覆盖已有文件")
         a.frames.mkdir(parents=True, exist_ok=True)
-    for number,(row, clip, path) in enumerate(jobs,1):
+    for number,(row, clip, path, previous) in enumerate(jobs,1):
         item = {k:row[k] for k in ("id","clip","kind","text","status","frame","a","b","atUs","startUs","endUs")}
         seconds, ms = divmod(round(row["atUs"]/1000), 1000)
         item.update(name=clip["name"],video=str(path) if path else None,fps=clip["fps"],size=clip["size"],
@@ -624,10 +683,14 @@ def read_feedback(a):
         if not path:
             item["warning"]="旧片已移走或被替换，保留原始文字与坐标，未从新版取图。"
         if a.frames and path:
-            dest = a.frames / f'{number:03d}-clip{row["clip"]}-f{row["frame"]}.png'
+            prefix = "previous-" if previous else ""
+            dest = a.frames / f'{prefix}{number:03d}-clip{row["clip"]}-f{row["frame"]}.png'
             item["image"] = str(dest.resolve())
             renders[row["clip"]][row["frame"]].append(item)
-        result["notes"].append(item)
+        if previous:
+            comparison["still_pending"].append(dict(item, action="仍需处理"))
+        else:
+            result["notes"].append(item)
     for i, requested in renders.items():
         snapshots(visited[i], clips[i]["size"], requested)
     return result
@@ -650,7 +713,9 @@ def main():
     view=sub.add_parser("read",help="核对当前工作台的批注，旧版须重新定位")
     view.add_argument("page",type=Path)
     view.add_argument("--notes",type=Path,help="指定批注 JSON。默认找本工作台及其旧版的最新导出")
-    view.add_argument("--previous",type=Path,help="对照同版上次导出，按位置、原话与圈注匹配，不合并旧意见")
+    view.add_argument("--previous",type=Path,help="同版已委托返修的上份导出，单列仍需处理的旧意见")
+    view.add_argument("--delivered",action="append",default=[],help="上份已交付的批注编号，可重复")
+    view.add_argument("--withdrawn",action="append",default=[],help="用户明确撤回的上份编号，可重复")
     view.add_argument("--frames",type=Path,help="按需还原带圈注的画面到空目录")
     view.add_argument("--all",action="store_true",help="包括已解决的批注")
     a=parser.parse_args()

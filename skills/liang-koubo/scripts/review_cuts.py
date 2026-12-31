@@ -158,7 +158,8 @@ def inspect(path, fps, explicit, words_file, html, *, data=None, item=None, comp
     for p in points:
         t = p["at_ms"]
         need(0 <= t < len(peaks)*10, "定位时间越界")
-        p["frame"] = round(t*fps/1000) if p["kind"] != "手选" else int(t*fps/1000)
+        if "frame" not in p:
+            p["frame"] = round(t*fps/1000) if p["kind"] != "手选" else int(t*fps/1000)
         if any(w["start"] < t < w["end"] for w in words):
             p["flags"].append("切点落在识别词内，回听确认")
     if data and "main_points" in data["items"][item-1]:

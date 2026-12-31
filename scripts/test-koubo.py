@@ -60,7 +60,7 @@ class Workflow(unittest.TestCase):
         owner = "liang-koubo-cut"
         self.assertFalse(foreign_steps(owner, '"liang-koubo/scripts" + "liang-koubo-cut"'))
         for bad in ('"../liang-koubo-captions/scripts/check_srt.py"',
-                    'base / "liang-promo-edit" / "scripts"', 'f"liang-koubo-{other}/scripts"'):
+                    'base / "liang-koubo-sound" / "scripts"', 'f"liang-koubo-{other}/scripts"'):
             self.assertTrue(foreign_steps(owner, bad), bad)
         directories = list((ROOT/"skills").glob("liang-koubo*/scripts"))
         modules = {}
@@ -76,8 +76,8 @@ class Workflow(unittest.TestCase):
                     continue
                 script_modules = modules if file.suffix == ".py" else None
                 for name in foreign_steps(directory.parent.name, file.read_text(encoding="utf8"), script_modules):
-                    # The old controller command delegates only to the standalone workbench.
-                    if file == TOOLS/"review.py" and name == "liang-koubo-review":
+                    # These two forwarding modules share the standalone workbench implementation.
+                    if file in (TOOLS/"review.py", TOOLS/"media_tools.py") and name == "liang-koubo-review":
                         continue
                     failures.append(f"{file.relative_to(ROOT)} 调用了 {name}")
             for document in directory.parent.rglob("*.md"):
@@ -375,6 +375,63 @@ class Workflow(unittest.TestCase):
         item["clips"][0]["pause_cuts"] = [[300,500]]
         with self.assertRaises(ValueError):
             pauses.joins(data,1,peaks[:200],-38)
+
+    def test_rendered_pause_frame(self):
+        clip = dict(frame=0, frames=60, speed=1.1, audio_start=1000, audio_end=3300,
+                    pause_cuts=[[1550,1650]], spans=[dict(frame=0,frames=14),dict(frame=14,frames=46)])
+        data = dict(fps=30,items=[dict(frames=60,clips=[clip])],pause_unit="source_ms")
+        def point():
+            return pauses.joins(data, 1, [0]*200, -38)[0]
+        self.assertEqual((point()["frame"], point()["at_ms"]), (14,466.7))
+        for bad in ([], [dict(frame=0,frames=55)], [dict(frame=1,frames=60)],
+                    [dict(frame=0,frames=14),dict(frame=13,frames=47)]):
+            clip["spans"] = bad
+            with self.assertRaisesRegex(ValueError, "片内"):
+                point()
+        del clip["spans"]
+        self.assertTrue(point()["estimated"])
+        self.assertEqual(point()["at_ms"], 500)
+
+    def test_cutaway_joins_with_inserts(self):
+        task = ROOT/"skills/liang-koubo-cutaways/scripts/check_cutaways.py"
+        clip = dict(frame=0,frames=120,spans=[dict(frame=0,frames=60),dict(frame=60,frames=60)])
+        data = dict(fps=30,items=[dict(frames=120,clips=[clip])])
+        edits = dict(fps=30,items=[dict(base_frames=120,frames=126,clips=[
+            dict(base_frame=0,frame=0,frames=20),dict(insert="insert.mp4",frame=20,frames=6),
+            dict(base_frame=20,frame=26,frames=100)])])
+        src, shots, mapping = (self.folder/n for n in ("base.json","shots.json","edits.json"))
+        mapping.write_text(json.dumps(edits))
+        def run(groups, *args, fail=None, timeline=src):
+            src.write_text(json.dumps(data))
+            shots.write_text(json.dumps(groups))
+            p = subprocess.run([sys.executable,task,timeline,shots,"--json",*args],
+                               text=True,capture_output=True)
+            if fail:
+                self.assertNotEqual(p.returncode,0)
+                self.assertIn(fail,p.stderr)
+                return
+            self.assertEqual(p.returncode,0,p.stderr)
+            return json.loads(p.stdout)
+        # The final shot ends at frame 64. The join moves once, from 60 to 66.
+        args = ("--edit-map",mapping,"--index-fps","15")
+        one = [[dict(a=16,b=32)]]
+        result = run(one,*args)
+        self.assertEqual((result["frames"],result["inner_cuts"],result["estimated_cuts"]), (126,1,0))
+        self.assertEqual([(r["frame"],r["b"]) for r in result["issues"]], [(26,32),(64,66)])
+        self.assertFalse(run([[dict(a=0,b=33),dict(a=33,b=37)]],*args)["issues"])
+        self.assertFalse(run([[dict(a=0,b=33)]],*args)["issues"])
+        run(one,timeline=mapping,fail="--edit-map")
+        run([[dict(a=0,b=67)]],*args,fail="越界")
+        clip["spans"][1]["frame"] += 1
+        run(one,*args,fail="不连续")
+        clip.pop("spans")
+        clip.update(pause_cuts=[[2000,2100]],audio_start=0,audio_end=4100,speed=1)
+        run(one,*args,fail="source_ms")
+        data["pause_unit"] = "source_ms"
+        self.assertEqual(run(one,*args)["estimated_cuts"], 1)
+        data["items"] *= 2
+        run([[],[]],fail="--item")
+        self.assertEqual(run([[],[]],"--item","2")["item"],2)
 
     def test_read_only_silence(self):
         f = self.folder/"silence.wav"

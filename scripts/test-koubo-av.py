@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CUT = ROOT/"skills/liang-koubo/scripts/review_cuts.py"
 MIX = ROOT/"skills/liang-koubo/scripts/check_mix.py"
 sys.path.insert(0,str(CUT.parent))
+from media_tools import ffmpeg
 import match_color as color
 from layers import probe
 
@@ -151,7 +152,7 @@ class MatchColor(unittest.TestCase):
 
 class Checks(unittest.TestCase):
     def setUp(self):
-        work = ROOT/"制作过程/临时/av"
+        work = Path(os.getenv("KOUBO_TEST_DIR", ROOT/"制作过程/临时"))/"av"
         work.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=work)
         self.addCleanup(self.temp.cleanup)
@@ -176,7 +177,7 @@ class Checks(unittest.TestCase):
 
     def movie(self, name, color):
         path = self.folder/name
-        subprocess.run([os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-nostdin",
+        subprocess.run([ffmpeg(), "-v", "error", "-nostdin",
                         "-f", "lavfi", "-i", "color=red:s=80x144:r=25:d=1",
                         "-f", "lavfi", "-i", f"color={color}:s=80x144:r=25:d=1",
                         "-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000:duration=2",
@@ -249,6 +250,88 @@ class Checks(unittest.TestCase):
             w.setparams((2, 2, 48000, n, "NONE", "NONE"))
             w.writeframes(samples.tobytes())
         return path
+
+    def test_master_levels(self):
+        # A quarter-rate tone has both peaks between samples at this initial phase.
+        def fixture(amp):
+            path = self.folder/f"采样间峰值{amp}.wav"
+            samples = array.array("h")
+            for i in range(48000):
+                value = amp * math.sin((i+.5)*math.pi/2) * math.sin(math.pi*i/48000)**2
+                samples.append(round(value*32767))
+            if sys.byteorder == "big":
+                samples.byteswap()
+            with wave.open(str(path), "wb") as output:
+                output.setparams((1,2,48000,48000,"NONE","NONE"))
+                output.writeframes(samples.tobytes())
+            return path
+        events = self.data("音量.json", dict(fps=25,frames=25,music=False,events=[]))
+        path = fixture(.95)
+        prior = path.read_bytes()
+        normal = self.cli(MIX, path, "--events", events)
+        self.assertLess(normal["peak_dbfs"], -3)
+        self.assertFalse(normal["issues"])
+        owned = self.cli(MIX, path, "--events", events, "--assistant")
+        self.assertAlmostEqual(owned["true_peak_dbtp"], -.45, delta=.1)
+        self.assertAlmostEqual(owned["true_peak_at_ms"], 500, delta=15)
+        self.assertFalse(any("真峰值" in s for s in owned["unchecked"]))
+        self.assertTrue(any("−1 dBTP" in r["issue"] for r in owned["issues"]))
+        self.assertEqual(path.read_bytes(), prior)
+        hand = fixture(1.1)
+        prior = hand.read_bytes()
+        result = self.cli(MIX, hand, "--events", events)
+        self.assertGreater(result["true_peak_dbtp"], 0)
+        self.assertTrue(any("手调版只提示" in r["issue"] for r in result["issues"]))
+        self.assertEqual(hand.read_bytes(), prior)
+
+    def test_sound_staging(self):
+        tool = ROOT/"skills/liang-koubo-sound/scripts/stage_sound.py"
+        schema = self.data("draft_info.json", dict(version=360000,new_version="110.0.0",
+            platform={"device_id":"DO_NOT_COPY_SCHEMA_VALUES"}, materials=dict(videos=["DO_NOT_COPY_SCHEMA_VALUES"],audios=[],speeds=[]),
+            keyframes=dict(videos=[],audios=[])))
+        movie = self.folder/"单画面.mp4"
+        subprocess.run([ffmpeg(),"-v","error","-nostdin","-f","lavfi","-i","color=red:s=80x144:r=25:d=1",
+                        "-an","-c:v","libx264",movie],check=True)
+        voice = self.audio("主声.wav",0)
+        self.audio("A 单击.wav",1,False,n=9600)
+        fx = self.audio("另一个.wav",1,False,n=9600)
+        stage = self.folder/"staging"/"独立声音"
+        spec = dict(frames=25,fps=25,size=[80,144],music=False,events=[
+            dict(id="A",a=5,b=10,label="单击",gain_db=-6,track="提示"),
+            dict(id="B",a=12,b=17,label="切换",file=fx.name,track="切换")])
+        def run(*args, fails=""):
+            path = self.data("声音表.json", spec)
+            p = subprocess.run([sys.executable,"-B",tool,path,"--schema",schema,"--picture",movie,
+                                "--voice",voice,"--parts",self.folder,"--staging",stage,*args],
+                               capture_output=True,text=True)
+            if fails:
+                self.assertNotEqual(p.returncode,0)
+                self.assertIn(fails,p.stderr)
+            else:
+                self.assertEqual(p.returncode,0,p.stderr)
+                return json.loads(p.stdout)
+        self.assertFalse(run("--check")["staged"])
+        spec["events"][0]["a"] = 6
+        run(fails="帧段长度")
+        spec["events"][0]["a"] = 5
+        spec["events"][1].update(a=6,b=11,track="提示")
+        run(fails="轨内重叠")
+        spec["events"][1].update(track="切换")
+        spec.update(music=True,music_segments=[dict(id="M",a=0,b=5,file=fx.name)])
+        run(fails="选定依据")
+        self.assertFalse(stage.exists())
+        response = run("--music-choice","合成测试信号，只用于本机测试")
+        self.assertFalse(response["installed"])
+        draft = stage/"draft_content.json"
+        prior = draft.read_text()
+        self.assertNotIn("DO_NOT_COPY_SCHEMA_VALUES",prior)
+        content = json.loads(prior)
+        self.assertEqual([len(t["segments"]) for t in content["tracks"]],[1]*5)
+        self.assertEqual(content["tracks"][0]["segments"][0]["volume"],0)
+        self.assertAlmostEqual(content["tracks"][2]["segments"][0]["volume"],10**(-6/20))
+        self.assertEqual(content["tracks"][3]["segments"][0]["target_timerange"],dict(start=240000,duration=200000))
+        run(fails="拒绝覆盖")
+        self.assertEqual(draft.read_text(),prior)
 
     def test_mix(self):
         dry = self.audio("干声.wav", 0)

@@ -5,8 +5,9 @@ from contextlib import ExitStack
 from fractions import Fraction
 import json
 import math
-import os
 from pathlib import Path
+import re
+from media_tools import ffmpeg
 import subprocess
 import sys
 
@@ -22,13 +23,34 @@ def power(samples):
     return math.sqrt(sum(x*x for x in samples)/len(samples))
 
 
+def master_levels(path):
+    """Integrated loudness at the native rate, then 10 ms peaks at 192 kHz."""
+    tool = ffmpeg(filters=("ebur128", "aresample", "asetnsamples", "astats", "ametadata"))
+    chain = ("ebur128=framelog=verbose,aresample=192000:first_pts=0:osf=flt,"
+             "asetnsamples=n=1920:p=0,astats=metadata=1:reset=1,"
+             "ametadata=print:key=lavfi.astats.Overall.Peak_level:file=-")
+    run = subprocess.run([tool, "-hide_banner", "-nostdin", "-nostats", "-v", "info", "-xerror",
+                          "-i", str(path.resolve()), "-map", "0:a:0", "-af", chain, "-f", "null", "-"],
+                         capture_output=True, text=True, errors="replace")
+    loudness = re.search(r"^\s*I:\s*([\d.+-]+) LUFS", run.stderr, re.M)
+    # Each block is 10 ms. Older ametadata builds print an invalid pts_time for frame zero.
+    values = ((float(m[2]), -int(m[1]) / 100) for m in re.finditer(
+        r"frame:\s*(\d+)[^\n]*\s+lavfi\.astats\.Overall\.Peak_level=(\S+)", run.stdout))
+    peak, inverse_time = max(values, default=(None, None))
+    if run.returncode or not loudness or peak is None or not (math.isfinite(peak) or peak == -math.inf):
+        raise ValueError("未量到综合响度或真峰值，请查音轨和 FFmpeg 的 ebur128、astats、ametadata 支持")
+    if peak == -math.inf:
+        return None, None, None
+    return float(loudness[1]), peak, round(-inverse_time * 1000)
+
+
 def measure(paths):
     # Decode sequentially without holding a whole programme in memory. Keep L/R separate.
     blocks = []
     with ExitStack() as stack:
         jobs = {}
         for role, path in paths.items():
-            cmd = [os.getenv("FFMPEG", "ffmpeg"), "-v", "error", "-nostdin", "-xerror",
+            cmd = [ffmpeg(), "-v", "error", "-nostdin", "-xerror",
                    "-i", str(path.resolve()), "-map", "0:a:0", "-af", "aresample=48000:first_pts=0",
                    "-ac", "2", "-f", "f32le", "-"]
             job = stack.enter_context(subprocess.Popen(cmd, stdout=subprocess.PIPE))
@@ -130,7 +152,7 @@ def inspect(manifest, blocks, duration, paths):
         raise ValueError("事件表与混音总长无效或差异超过一帧")
     issues, events, ids = [], [], set()
     covered = bytearray(len(blocks))
-    unchecked = ["仅测采样峰值、短时电平和声轨差异。真峰值、音色、听感、收藏归属及剪映引用需另核。"]
+    unchecked = ["音色、听感、素材来源及剪映引用需另核。"]
     music = "music" in paths
     planned = manifest.get("music", True if music else None)
     if "music" in manifest and type(planned) is not bool:
@@ -262,13 +284,22 @@ def main():
     ap.add_argument("--music", type=Path, help="含已审增益、淡化和压低，以静音补齐的独立配乐轨")
     ap.add_argument("--effects", type=Path, help="含预定增益、以静音补齐的独立音效轨")
     ap.add_argument("--events", type=Path, required=True)
+    ap.add_argument("--assistant", action="store_true", help="检查助手新混音的 −1 dBTP 上限。用户手调不加此项")
     a = ap.parse_args()
-    paths = {k: p for k, p in vars(a).items() if p and k != "events"}
+    paths = {k: p for k, p in vars(a).items() if k in ("mix","voice","music","effects") and p}
     if len({p.resolve() for p in paths.values()}) != len(paths):
         raise ValueError("混音、人声、配乐与音效轨不能引用同一文件")
     manifest = json.loads(a.events.read_bytes())
     blocks, duration = measure(paths)
     result = inspect(manifest, blocks, duration, paths)
+    loudness, peak, at = master_levels(a.mix)
+    result.update(integrated_lufs=loudness, true_peak_dbtp=round(peak, 3) if peak is not None else None,
+                  true_peak_at_ms=at, assistant_mix=a.assistant)
+    if peak is not None and peak > (-1.0 if a.assistant else 0.0):
+        reason = ("助手混音超过 −1 dBTP，调整叠加后重测" if a.assistant
+                  else "有失真风险，手调版只提示，保留原音量")
+        result["issues"].append(dict(at_ms=at, issue=f"真峰值 {peak:+.2f} dBTP，{reason}", id=None))
+        result["issues"].sort(key=lambda issue: issue["at_ms"])
     print(json.dumps(result, ensure_ascii=False))
     return int(bool(result["issues"]))
 

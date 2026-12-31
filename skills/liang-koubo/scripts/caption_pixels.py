@@ -1,6 +1,6 @@
 """只重认有疑点的字幕带。白字宽度来自原像素，不用识字器自己估计的框。"""
-import os
 from pathlib import Path
+from media_tools import ffmpeg
 import re
 from statistics import median
 import subprocess
@@ -36,7 +36,7 @@ def crop(video, at, area, files=()):
     # 上下各留约 2% 画高，按百分比取整，避免识字框的小幅摆动改变裁图。
     lo,hi = max(0,round(area[0]-.02,2)),min(1,round(area[1]+.02,2))
     band = f"crop=iw:ih*{hi-lo:.6f}:0:ih*{lo:.6f}"
-    ff = os.getenv("LIANG_FFMPEG") or os.getenv("FFMPEG","ffmpeg")
+    ff = ffmpeg()
     cmd = [ff,"-nostdin","-v","error","-xerror","-ss",f"{at/1000:.3f}","-i",str(video)]
     if files:
         scale = "scale=iw*2:ih*2:flags=lanczos"

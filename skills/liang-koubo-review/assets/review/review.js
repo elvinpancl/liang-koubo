@@ -942,7 +942,7 @@ function renderList(){
     [n.text,n.kind,noteLabel(n.id),timecode(n.frame)].join(" ").toLowerCase().includes(q));
   if(sortByTime)items.sort(timeOrder);else items.reverse();
   if(!items.length){
-    if(q||filter!=="all")empty("暂无符合条件的批注","试试切换筛选或搜索词。");
+    if(q||filter!=="all")empty("暂无符合条件的批注","试试切换筛选或修改关键词。");
     else empty("还没有批注","暂停在要改的地方，圈出细节，或直接写下修改意见。");
     return;
   }

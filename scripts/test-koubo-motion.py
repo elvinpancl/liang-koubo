@@ -1,5 +1,6 @@
 """逐词揭示与自备图层回归。仅在临时目录构造像素探针，不生成示例图库。"""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,7 +21,7 @@ if MEDIA:
 
 class Motion(unittest.TestCase):
     def setUp(self):
-        folder = ROOT/"制作过程/临时/motion-tests"
+        folder = Path(os.getenv("KOUBO_TEST_DIR", ROOT/"制作过程/临时"))/"motion-tests"
         folder.mkdir(parents=True, exist_ok=True)
         self.addCleanup(self.remove_empty, folder)
         tmp = tempfile.TemporaryDirectory(dir=folder)
@@ -160,7 +161,6 @@ class Motion(unittest.TestCase):
     @unittest.skipUnless(MEDIA,"需 FFmpeg")
     def test_motion_alpha_ramp_roundtrip(self):
         from unittest.mock import patch
-        import os
         raw=b"".join(bytes([n,120,92,50]) for n in range(256))*32
         movie=self.base/"所有透明度.mov"
         with patch.dict(os.environ,LIANG_KOUBO_ALPHA="ffmpeg"):

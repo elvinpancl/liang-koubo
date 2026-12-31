@@ -123,6 +123,49 @@ def main_points(item):
     return result
 
 
+def span_cuts(clip):
+    """Absolute output frames of joins inside one clip, or None for an old timeline."""
+    if "spans" not in clip:
+        return None
+    spans = clip["spans"]
+    if not isinstance(spans, list) or not spans:
+        raise ValueError("片内保留段 spans 不能为空")
+    cursor = clip["frame"]
+    cuts = []
+    for i, row in enumerate(spans):
+        if (not isinstance(row, dict) or type(row.get("frame")) is not int
+                or row["frame"] != cursor or type(row.get("frames")) is not int or row["frames"] <= 0):
+            raise ValueError(f"片内第 {i+1} 个保留段帧号不连续或长度无效")
+        if i:
+            cuts.append(cursor)
+        cursor += row["frames"]
+    if cursor != clip["frame"] + clip["frames"]:
+        raise ValueError("片内保留段与主轨片段的总帧数不符")
+    return cuts
+
+
+def pause_joins(data, clip, fps, cuts):
+    """Pair source pauses with rendered joins. Keep the old estimate when unpaired."""
+    pairs = clip.get("pause_cuts", [])
+    if not pairs:
+        return
+    if data.get("pause_unit") != "source_ms":
+        raise ValueError("先核实气口为原片绝对毫秒，再使用 pause_unit=source_ms")
+    pos, removed = clip["audio_start"], 0
+    for i, (a, b) in enumerate(pairs):
+        if not pos <= a < b <= clip["audio_end"]:
+            raise ValueError("气口须用原片绝对毫秒，按顺序位于该音段内")
+        if cuts is not None and len(cuts) == len(pairs):
+            yield float(cuts[i] * 1000 / fps), cuts[i]
+        else:
+            speed = clip.get("speed", data.get("speed"))
+            if type(speed) not in (float, int) or not math.isfinite(speed) or speed <= 0:
+                raise ValueError("无法推算片内接点，需提供有效速度或逐段帧号")
+            t = float(clip["frame"] * 1000 / fps) + (a - clip["audio_start"] - removed) / speed
+            yield t, None
+        pos, removed = b, removed + b - a
+
+
 def inserted_timeline(path, timeline, item):
     """Map an approved main track through inserts. No deleted, repeated or reordered base frames."""
     data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -191,6 +234,10 @@ def check(root, item_number=None, *, verify_video=False):
         clips = item["clips"]
         for i, c in enumerate(clips):
             tag = f"{md.name} 第 {i+1} 段"
+            try:
+                span_cuts(c)
+            except ValueError as exc:
+                errors.append(f"{tag} {exc}")
             speed = c.get("speed", None if data.get("speed_mode") == "per_clip" else data["speed"])
             if type(speed) not in (float, int) or not math.isfinite(speed) or speed <= 0:
                 errors.append(f"{tag} 分段速度缺失或无效")

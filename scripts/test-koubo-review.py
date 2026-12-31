@@ -112,6 +112,10 @@ class Workbench(unittest.TestCase):
         self.assertTrue(all(c["type"]=="气口" for c in clip["cues"]))
         self.build("--replace","--report",f"1={after}",failure="另一条视频")
         row=doc["candidates"][0]
+        self.assertIn("未对稿",proposal["label"])
+        row.update(kind="句中",target_ms=40,review="连听前后完整分句，听后定")
+        label=review.marks(self.write("同句.json",doc),movie,clip)[0]["label"]
+        self.assertIn("句中 · 试留 40 毫秒",label)
         row["frames"]=[a,125]
         with self.assertRaisesRegex(ValueError,"气口帧号越界"):
             review.marks(self.write("错时.json",doc),movie,clip)
@@ -148,7 +152,7 @@ class Workbench(unittest.TestCase):
         self.assertEqual(self.cli("read",self.board,"--notes",self.write("导出.json",self.note()))["total"],1)
 
     def test_timecode_uses_nominal_rate_and_preserves_frame_positions(self):
-        for rate,n,code in [("60000/1001",5930,"00:01:38:50"),("60000/1001",18442,"00:05:07:22"),
+        for rate,n,code in [("60000/1001",7259,"00:02:00:59"),("60000/1001",22027,"00:06:07:07"),
                             ("30000/1001",108000,"01:00:00:00"),("24000/1001",23,"00:00:00:23"),
                             ("25",25,"00:00:01:00"),("120",119,"00:00:00:119")]:
             self.assertEqual(review.timecode(dict(fps=rate,variable=False),n),code)
@@ -191,7 +195,7 @@ class Workbench(unittest.TestCase):
         self.assertEqual(data["notes"][0]["cues"],["第一句"])
         self.assertFalse((self.work/"制作过程/.koubo-step.json").exists())
 
-    def test_compare_reordered_exports_without_restoring_deleted_notes(self):
+    def test_compare_reordered_exports_without_rewriting_source(self):
         self.build()
         older=self.note()
         older["notes"].append(dict(older["notes"][0],id="N002",text="已撤下"))
@@ -206,9 +210,43 @@ class Workbench(unittest.TestCase):
         self.assertEqual(changes["matched"],[dict(previous="N001",current="N002",was="open",now="resolved")])
         self.assertEqual(changes["current_unmatched"][0]["id"],"N001")
         self.assertEqual(changes["previous_unmatched"][0]["id"],"N002")
+        self.assertEqual(changes["still_pending"][0]["id"],"N002")
         older.update(review="other")
         self.cli("read",self.board,"--notes",current,"--previous",self.write("异版.json",older),
                  failure="同一审片版")
+
+    def test_missing_requests_amendment_and_reused_number(self):
+        self.build()
+        old = self.note()
+        first = old["notes"][0]
+        for n, extra in [(2,{}),(3,{}),(4,{"draft":True}),(5,{"status":"resolved"})]:
+            old["notes"].append(dict(first,id=f"N{n:03d}",text=f"调整 {n}",**extra))
+        prev = self.write("早先.json",old)
+        new = self.note()
+        new["notes"][0]["text"] += "，同类也查"
+        new["notes"].append(dict(first,id="N002",text="换背景"))
+        curr = self.write("新增.json",new)
+        args = ["read",self.board,"--notes",curr,"--previous",prev]
+        snapshot = (prev.read_bytes(),curr.read_bytes())
+        delta = self.cli(*args)["comparison"]
+        self.assertEqual([r["id"] for r in delta["still_pending"]],["N002","N003"])
+        self.assertEqual(delta["amended"][0]["previous"],"N001")
+        self.assertEqual(delta["current_unmatched"][0]["id"],"N002")
+        read = self.cli(*args,"--delivered","N002","--withdrawn","N003")
+        self.assertFalse(read["comparison"]["still_pending"])
+        self.assertEqual([r["text"] for r in read["notes"]],[new["notes"][0]["text"],"换背景"])
+        self.cli(*args,"--delivered","N033",failure="上份导出")
+        empty = self.write("本次已清空.json",dict(new,notes=[]))
+        todo = self.cli("read",self.board,"--notes",empty,"--previous",prev,
+                        "--delivered","N001","--frames",self.work/"之前圈注")
+        self.assertFalse(todo["notes"])
+        for item in todo["comparison"]["still_pending"]:
+            self.assertEqual(item["action"],"仍需处理")
+            self.assertEqual(item["atUs"], first["atUs"])
+            self.assertTrue(Path(item["image"]).is_file())
+            self.assertTrue(Path(item["image"]).name.startswith("previous-"))
+        self.assertEqual(len(todo["comparison"]["still_pending"]),2)
+        self.assertEqual((prev.read_bytes(),curr.read_bytes()),snapshot)
 
     def visual_reports(self):
         shots=dict(stage="cutaways",fps=30,frames=120,parts=[

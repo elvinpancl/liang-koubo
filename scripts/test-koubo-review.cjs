@@ -209,7 +209,7 @@ const fs=require("node:fs/promises");
       };
       await p.goto(canonical);await loaded(1);
       await p.click("#marksTab");
-      for(const [line,frame] of [["拼接",60],["建议收短",Number(proposal)]]){
+      for(const [line,frame] of [["拼接",60],["未对稿 · 仅复听",Number(proposal)]]){
         await p.locator(".cue").filter({hasText:line}).locator(".body").click();
         await atFrame(frame);
       }
